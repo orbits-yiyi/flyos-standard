@@ -23,7 +23,7 @@ Because the current repository is centered on the kernel itself: understanding t
 The current release currently targets:
 
 - `stm32f4`
-- `s32k344`
+- `s32k34x`
 
 ## Where should I start reading?
 

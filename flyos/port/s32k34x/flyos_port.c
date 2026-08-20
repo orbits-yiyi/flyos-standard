@@ -1,11 +1,11 @@
 /**
  * @file flyos_port.c
- * @brief S32K344的FlyOS移植层实现
+ * @brief S32K34x的FlyOS移植层实现
  * @version 1.0.0
  * @author  yiyi
  * @date    2025-12-25
  * @details 概述
- *          本文件实现S32K344（ARM Cortex-M7）平台下的FlyOS移植层代码。
+ *          本文件实现S32K34x（ARM Cortex-M7）平台下的FlyOS移植层代码。
  *          包括临界区管理、任务栈初始化、移植层硬件初始化等。
  */
 

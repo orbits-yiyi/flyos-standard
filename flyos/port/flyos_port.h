@@ -24,7 +24,7 @@
  * @section port_features 核心特性
  *
  * - 支持 ARM Cortex-M4（STM32F4 系列）
- * - 支持 ARM Cortex-M7（S32K344 等）
+ * - 支持 ARM Cortex-M7（S32K34x 等）
  * - 基于 PendSV 的上下文切换机制
  * - 使用 BASEPRI 实现临界区保护
  * - SysTick 定时器作为系统时基
@@ -34,15 +34,15 @@
  * @section port_platforms 支持平台
  *
  * - **STM32F4xx**: STM32F429, STM32F407 等（Cortex-M4）
- * - **S32K344**: NXP S32K3 系列（Cortex-M7）
+ * - **S32K34x**: NXP S32K3 系列（Cortex-M7）
  *
  * @section port_requirements 移植要求
  *
  * 移植到新平台需要实现以下功能：
  * 1. 临界区管理（flyos_enter_critical / flyos_exit_critical）
  * 2. 栈初始化（flyos_port_stack_init）
- * 3. 上下文切换（PendSV_Handler）
- * 4. 系统滴答处理（SysTick_Handler）
+ * 3. 上下文切换（flyos_pendsv_handler）
+ * 4. 系统滴答处理（flyos_systick_handler）
  * 5. 中断优先级配置（flyos_port_init）
  *
  * @note   临界区使用 BASEPRI 寄存器，不会屏蔽所有中断
@@ -69,7 +69,7 @@ extern "C" {
 /*===========================================================================*/
 
 #if (FLYOS_PLATFORM == FLYOS_PLATFORM_S32K34X)
-	/* S32K344平台头文件 */
+	/* S32K34x平台头文件 */
 	#include "Platform_Types.h"
 	#include "Mcal.h"
 	#ifdef S32K344
@@ -77,6 +77,12 @@ extern "C" {
 		#include "S32K344_NVIC.h"
 		#include "S32K344_SYSTICK.h"
 		#include "S32K344_MSCM.h"
+	#endif
+	#ifdef S32K342
+		#include "S32K342_SCB.h"
+		#include "S32K342_NVIC.h"
+		#include "S32K342_SYSTICK.h"
+		#include "S32K342_MSCM.h"
 	#endif
 #elif (FLYOS_PLATFORM == FLYOS_PLATFORM_STM32F4)
 	/* STM32F4平台头文件 */
@@ -92,7 +98,7 @@ extern "C" {
 /*===========================================================================*/
 
 #if (FLYOS_PLATFORM == FLYOS_PLATFORM_S32K34X)
-/* S32K344平台需要自定义CMSIS函数 */
+/* S32K34x平台需要自定义CMSIS函数 */
 
 /**
  * @brief 获取PRIMASK寄存器值

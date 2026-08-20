@@ -9,7 +9,7 @@ This document is for developers who want to evaluate or understand the flyOS por
 The current repository currently includes:
 
 - `stm32f4`
-- `s32k344`
+- `s32k34x`
 
 These ports are available as reference implementations for the current codebase.
 

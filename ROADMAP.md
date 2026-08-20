@@ -9,7 +9,7 @@ This roadmap describes the current development direction of `flyos-standard`.
 Focus:
 
 - make the kernel easier to understand and evaluate;
-- keep STM32F4 and S32K344 integration paths usable;
+- keep STM32F4 and S32K34x integration paths usable;
 - improve documentation quality and feedback collection;
 - clarify platform boundaries and configuration expectations.
 

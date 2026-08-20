@@ -1,8 +1,8 @@
 /**
  * @file flyos_port_asm.s
- * @brief FlyOS ARM Cortex-M7 汇编移植层（S32K344）
+ * @brief FlyOS ARM Cortex-M7 汇编移植层（S32K34x）
  * @version 1.0.0
- * @platform S32K344 (ARM Cortex-M7)
+ * @platform S32K34x (ARM Cortex-M7)
  * @author  yiyi
  * @date    2025-12-25
  * @details 概述
@@ -15,7 +15,8 @@
 /* 汇编器指令：指定汇编语法，目标处理器架构及使用Thumb指令集                     */
 /*---------------------------------------------------------------------------*/
     .syntax unified
-    .arch armv7-m
+    .arch armv7e-m
+    .fpu fpv5-sp-d16
     .thumb
 
 /*---------------------------------------------------------------------------*/
@@ -23,7 +24,6 @@
 /*---------------------------------------------------------------------------*/
     .extern flyos_context_switch
     .extern px_current_tcb
-    .extern flyos_systick_handler
 
 /*---------------------------------------------------------------------------*/
 /* 全局符号声明：将当前文件中定义的函数/变量进行全局声明                         */
@@ -42,6 +42,7 @@
 /*---------------------------------------------------------------------------*/
 
     .type flyos_svc_handler, %function
+    .thumb_func
 flyos_svc_handler:
     /* 确定使用的栈（MSP或PSP）类型 */
     tst lr, #4
@@ -87,6 +88,7 @@ SVC_NotFYOS:
 /*---------------------------------------------------------------------------*/
 
     .type flyos_pendsv_handler, %function
+    .thumb_func
 flyos_pendsv_handler:
     /* 使用BASEPRI禁用中断 */
     mov r0, #configMAX_SYSCALL_INTERRUPT_PRIORITY

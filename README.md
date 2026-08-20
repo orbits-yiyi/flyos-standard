@@ -25,14 +25,14 @@ The current version does not claim compliance with any functional-safety, inform
 - Time-slice scheduling and tick-driven delay handling.
 - Core IPC primitives including semaphore, mutex, queue, event, and mailbox.
 - Heap-based memory management with optional statistics and integrity checks.
-- Portable platform boundary for STM32F4 and S32K344.
+- Portable platform boundary for STM32F4 and S32K34x.
 
 ## Supported Platforms
 
 | Platform | MCU family | Status |
 | --- | --- | --- |
 | `stm32f4` | Cortex-M4 | Available |
-| `s32k344` | Cortex-M7 | Available |
+| `s32k34x` | Cortex-M7 | Available |
 
 ## Quick Start
 
@@ -54,7 +54,7 @@ cmake -S . -B build -DFLYOS_PLATFORM=stm32f4
 Available values:
 
 - `stm32f4`
-- `s32k344`
+- `s32k34x`
 
 ### 3. Read the onboarding docs
 
@@ -118,7 +118,7 @@ The current repository content focuses on:
 - IPC primitives;
 - memory management;
 - Cortex-M platform abstraction;
-- STM32F4 and S32K344 ports.
+- STM32F4 and S32K34x ports.
 
 It does not currently claim certification-grade safety coverage or frozen long-term ABI/API stability.
 

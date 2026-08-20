@@ -44,7 +44,7 @@ cmake -S . -B build -DFLYOS_PLATFORM=stm32f4
 当前公开试用平台：
 
 - `stm32f4`
-- `s32k344`
+- `s32k34x`
 
 ## 4. 目录怎么看
 

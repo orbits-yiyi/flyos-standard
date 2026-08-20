@@ -16,7 +16,7 @@ The port layer is responsible for:
 ## Supported platforms
 
 - `stm32f4`
-- `s32k344`
+- `s32k34x`
 
 ## What a user should expect
 

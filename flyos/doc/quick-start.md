@@ -44,7 +44,7 @@ cmake -S . -B build -DFLYOS_PLATFORM=stm32f4
 Current supported platforms:
 
 - `stm32f4`
-- `s32k344`
+- `s32k34x`
 
 ## 4. How to read the repository
 

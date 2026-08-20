@@ -25,14 +25,14 @@ flyOS 当前处于开源早期试用阶段。
 - 时间片调度和基于 Tick 的延时处理。
 - 包含 semaphore、mutex、queue、event、mailbox 在内的核心 IPC 原语。
 - 带可选统计与完整性检查的堆内存管理。
-- 面向 STM32F4 和 S32K344 的可移植平台边界。
+- 面向 STM32F4 和 S32K34x 的可移植平台边界。
 
 ## 支持平台
 
 | 平台 | MCU 家族 | 状态 |
 | --- | --- | --- |
 | `stm32f4` | Cortex-M4 | 公开试用目标 |
-| `s32k344` | Cortex-M7 | 公开试用目标 |
+| `s32k34x` | Cortex-M7 | 公开试用目标 |
 
 ## 快速开始
 
@@ -54,7 +54,7 @@ cmake -S . -B build -DFLYOS_PLATFORM=stm32f4
 当前可选值：
 
 - `stm32f4`
-- `s32k344`
+- `s32k34x`
 
 ### 3. 阅读上手文档
 
@@ -121,7 +121,7 @@ cmake -S . -B build -DFLYOS_PLATFORM=stm32f4
 - IPC 原语；
 - 内存管理；
 - Cortex-M 平台抽象；
-- STM32F4 与 S32K344 试用端口。
+- STM32F4 与 S32K34x 试用端口。
 
 当前公开版本不承诺：
 

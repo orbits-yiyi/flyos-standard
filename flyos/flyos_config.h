@@ -195,12 +195,16 @@
  *
  * 禁用时，所有 buffer 参数必须由用户提供静态缓冲区，为非NULL
  */
+#ifndef FLYOS_USE_HEAP
 #define FLYOS_USE_HEAP                      1
+#endif
 
 /**
  * @brief 堆大小64KB
  */
+#ifndef FLYOS_HEAP_SIZE
 #define FLYOS_HEAP_SIZE                     (64 * 1024)
+#endif
 
 /**
  * @brief 内存对齐字节数

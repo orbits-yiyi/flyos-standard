@@ -28,8 +28,6 @@
 /*---------------------------------------------------------------------------*/
 /* 全局符号声明：将当前文件中定义的函数/变量进行全局声明                              */
 /*---------------------------------------------------------------------------*/
-    .global SVC_Handler
-    .global PendSV_Handler
     .global flyos_svc_handler
     .global flyos_pendsv_handler
 
@@ -43,8 +41,8 @@
 /* SVC中断 - 启动第一个任务                                                     */
 /*---------------------------------------------------------------------------*/
 
-    .type SVC_Handler, %function
-SVC_Handler:
+    .type flyos_svc_handler, %function
+    .thumb_func
 flyos_svc_handler:
     /* 确定使用的栈（MSP或PSP）类型 */
     tst lr, #4
@@ -89,8 +87,8 @@ SVC_NotFYOS:
 /* PendSV处理器 - 上下文切换                                                  */
 /*---------------------------------------------------------------------------*/
 
-    .type PendSV_Handler, %function
-PendSV_Handler:
+    .type flyos_pendsv_handler, %function
+    .thumb_func
 flyos_pendsv_handler:
     /* 使用BASEPRI禁用中断 */
     mov r0, #configMAX_SYSCALL_INTERRUPT_PRIORITY

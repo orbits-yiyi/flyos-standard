@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.20)
 # ----------------------------------------------------------------------------
 
 # 支持的平台列表
-set(SUPPORTED_PLATFORMS "stm32f4" "s32k344")
+set(SUPPORTED_PLATFORMS "stm32f4" "s32k34x")
 
 # 检查是否已定义 FLYOS_PLATFORM
 if(NOT DEFINED FLYOS_PLATFORM)
@@ -24,7 +24,7 @@ if(NOT DEFINED FLYOS_PLATFORM)
         "未定义 FLYOS_PLATFORM。\n"
         "请在顶层 CMakeLists.txt 中显式设置该变量。\n"
         "当前支持的平台：${PLATFORMS_STR}\n"
-        "示例：set(FLYOS_PLATFORM \"s32k344\" CACHE STRING \"目标平台\")"
+        "示例：set(FLYOS_PLATFORM \"s32k34x\" CACHE STRING \"目标平台\")"
     )
 endif()
 

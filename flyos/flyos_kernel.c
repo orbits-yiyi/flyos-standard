@@ -584,7 +584,7 @@ flyos_tcb_t* flyos_task_create(
 {
 	flyos_tcb_t *task;
 	flyos_u8_t flags = 0;
-	void *stack_buffer = config->stack_buffer;
+	void *stack_buffer = NULL;
 
 	if (config == NULL || config->proc == NULL ||
         config->priority > FLYOS_IDLE_PRIORITY) {
@@ -596,6 +596,7 @@ flyos_tcb_t* flyos_task_create(
 		return NULL;
 	}
 
+	stack_buffer = config->stack_buffer;
 	if (tcb_buffer != NULL) {
 		flags |= FLYOS_TASK_FLAG_TCB_STATIC;
 	}

@@ -24,11 +24,11 @@ message(STATUS "========================================")
 
 # 平台对应的编译宏取值
 set(PLATFORM_MACRO_stm32f4 1)
-set(PLATFORM_MACRO_s32k344 2)
+set(PLATFORM_MACRO_s32k34x 2)
 
 # 平台对应的 HAL 或 SDK 目标依赖
 set(PLATFORM_DEP_stm32f4 "stm32f4_hal")
-set(PLATFORM_DEP_s32k344 "s32k344_sdk")
+set(PLATFORM_DEP_s32k34x "s32k34x_sdk")
 
 # ----------------------------------------------------------------------------
 # 2. 内核核心源码
