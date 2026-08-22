@@ -996,7 +996,6 @@ void flyos_scheduler_unlock(void)
 
         if (next_task != scheduler.current_task) {
             flyos_port_yield();
-            return;
         }
     }
 
