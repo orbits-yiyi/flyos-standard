@@ -361,8 +361,26 @@ flyos_err_t flyos_task_delay(flyos_tick_t ticks);
  *
  * @note Context: 任务上下文
  * @note 用于周期性任务，保证固定频率执行，适合控制循环等场景
+ * @note previous_wake_time初始取当前tick，后续由本接口推进；它须表示过去
+ *       或当前的释放点，距当前不足一个完整tick周期。已到期（含零周期）
+ *       时仍延迟1 tick，不连续补跑。
+ *       不可持有调度锁。
  */
 flyos_err_t flyos_task_delay_until(flyos_tick_t *previous_wake_time, flyos_tick_t increment);
+
+/**
+ * @brief 等待至绝对tick截止
+ * @details 已到期时立即返回，不推进周期或处理积欠周期。
+ *
+ * @param[in] deadline 绝对tick截止
+ *
+ * @return 成功返回FLYOS_OK，内核未运行、无当前任务或持有调度锁时返回FLYOS_INVALID
+ *
+ * @note Context: 任务上下文
+ * @note 不可持有调度锁；截止与当前tick的前后距离均须不超过INT32_MAX，
+ *       超出半范围无法判定先后。
+ */
+flyos_err_t flyos_task_sleep_until(flyos_tick_t deadline);
 
 /**
  * @brief 修改任务优先级
@@ -563,7 +581,7 @@ void flyos_systick_handler(void);
  * @note Context: 空闲任务上下文
  * @note 保持简短，避免阻塞
  */
-void flyos_idle_hook(void) FLYOS_WEAK;
+void flyos_idle_hook(void);
 
 /**
  * @brief Tick钩子
@@ -577,7 +595,7 @@ void flyos_idle_hook(void) FLYOS_WEAK;
  * @note Context: SysTick中断上下文
  * @note 必须保持极短，避免影响中断响应时间
  */
-void flyos_tick_hook(void) FLYOS_WEAK;
+void flyos_tick_hook(void);
 
 /**
  * @brief 栈溢出钩子
@@ -593,7 +611,7 @@ void flyos_tick_hook(void) FLYOS_WEAK;
  * @note Context: 检测到栈溢出时(通常在任务切换时)
  * @note 系统处于不稳定状态，应尽快处理
  */
-void flyos_stack_overflow_hook(flyos_tcb_t *task) FLYOS_WEAK;
+void flyos_stack_overflow_hook(flyos_tcb_t *task);
 
 /**
  * @brief 断言失败处理器
@@ -611,7 +629,7 @@ void flyos_stack_overflow_hook(flyos_tcb_t *task) FLYOS_WEAK;
  * @note Context: 断言失败时(可能在任意上下文)
  * @note 默认实现进入死循环
  */
-void flyos_assert_failed(const char *file, int line) FLYOS_WEAK;
+void flyos_assert_failed(const char *file, int line);
 
 #ifdef __cplusplus
 }

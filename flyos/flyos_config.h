@@ -61,7 +61,9 @@
  * 有效优先级范围: 0 ~ (FLYOS_NUM_PRIORITY_LEVELS - 1)
  * 必须是2的幂次方，用于位图优化。
  */
+#ifndef FLYOS_NUM_PRIORITY_LEVELS
 #define FLYOS_NUM_PRIORITY_LEVELS           32
+#endif
 
 /**
  * @brief 最大优先级值，数值越小，优先级越高
@@ -78,7 +80,9 @@
 /**
  * @brief 系统tick频率(Hz)
  */
+#ifndef FLYOS_TICK_RATE_HZ
 #define FLYOS_TICK_RATE_HZ                  1000
+#endif
 
 /**
  * @brief 时间片轮转调度的默认时间片(tick数)
@@ -88,15 +92,21 @@
 /**
  * @brief 空闲任务栈大小(字节)
  */
+#ifndef FLYOS_IDLE_STACK_SIZE
 #define FLYOS_IDLE_STACK_SIZE               512
+#endif
 
 /**
  * @brief 启用抢占式调度
  */
+#ifndef FLYOS_USE_PREEMPTION
 #define FLYOS_USE_PREEMPTION                1
+#endif
 
 /* @brief 启用时间片轮转调度 */
+#ifndef FLYOS_USE_TIME_SLICING
 #define FLYOS_USE_TIME_SLICING              1
+#endif
 
 /* =================================任务配置=================================== */
 
@@ -116,39 +126,53 @@
 /**
  * @brief 启用任务统计信息收集
  */
+#ifndef FLYOS_USE_TASK_STAT
 #define FLYOS_USE_TASK_STAT                 1
+#endif
 
 /**
  * @brief 启用栈溢出检查
  */
+#ifndef FLYOS_USE_STACK_CHECK
 #define FLYOS_USE_STACK_CHECK               1
+#endif
 
 /* =================================IPC配置==================================== */
 
 /**
  * @brief 启用信号量支持
  */
+#ifndef FLYOS_USE_SEMAPHORE
 #define FLYOS_USE_SEMAPHORE                 1
+#endif
 
 /**
  * @brief 启用互斥锁支持
  */
+#ifndef FLYOS_USE_MUTEX
 #define FLYOS_USE_MUTEX                     1
+#endif
 
 /**
  * @brief 启用消息队列支持
  */
+#ifndef FLYOS_USE_QUEUE
 #define FLYOS_USE_QUEUE                     1
+#endif
 
 /**
  * @brief 启用事件标志支持
  */
+#ifndef FLYOS_USE_EVENT
 #define FLYOS_USE_EVENT                     1
+#endif
 
 /**
  * @brief 启用邮箱支持
  */
+#ifndef FLYOS_USE_MAILBOX
 #define FLYOS_USE_MAILBOX                   1
+#endif
 
 /**
  * @brief 启用IPC对象名称支持
@@ -158,12 +182,16 @@
 /**
  * @brief 启用互斥锁优先级继承，避免优先级反转
  */
+#ifndef FLYOS_USE_PRIORITY_INHERIT
 #define FLYOS_USE_PRIORITY_INHERIT          1
+#endif
 
 /**
  * @brief 启用链式优先级继承
  */
+#ifndef FLYOS_PRIORITY_INHERIT_CHAIN
 #define FLYOS_PRIORITY_INHERIT_CHAIN        1
+#endif
 
 /**
  * @brief 优先级继承链最大深度，防止死锁，超过此深度停止继承
@@ -173,7 +201,9 @@
 /**
  * @brief 启用递归互斥锁
  */
+#ifndef FLYOS_USE_RECURSIVE_MUTEX
 #define FLYOS_USE_RECURSIVE_MUTEX           1
+#endif
 
 /**
  * @brief 队列内存优化模式
@@ -214,19 +244,25 @@
 /**
  * @brief 启用内存统计跟踪
  */
+#ifndef FLYOS_USE_MEM_STATS
 #define FLYOS_USE_MEM_STATS                 1
+#endif
 
 /**
  * @brief 启用内存损坏检查
  */
+#ifndef FLYOS_USE_MEM_CHECK
 #define FLYOS_USE_MEM_CHECK                 1
+#endif
 
 /* =================================调试配置=================================== */
 
 /**
  * @brief 启用断言
  */
+#ifndef FLYOS_USE_ASSERT
 #define FLYOS_USE_ASSERT                    1
+#endif
 
 /* @brief 断言宏 */
 #if FLYOS_USE_ASSERT
@@ -247,14 +283,18 @@
 /**
  * @brief 启用CPU使用率计算
  */
+#ifndef FLYOS_USE_CPU_USAGE
 #define FLYOS_USE_CPU_USAGE                 1
+#endif
 
 /* ==============================安全特性配置================================== */
 
 /**
  * @brief 启用任务看门狗监控
  */
+#ifndef FLYOS_USE_TASK_WATCHDOG
 #define FLYOS_USE_TASK_WATCHDOG             1
+#endif
 
 /**
  * @brief 看门狗检查间隔
@@ -266,7 +306,9 @@
 /**
  * @brief 启用栈监控
  */
+#ifndef FLYOS_USE_STACK_MONITOR
 #define FLYOS_USE_STACK_MONITOR             1
+#endif
 
 /**
  * @brief 栈监控检查间隔
@@ -283,7 +325,9 @@
 /**
  * @brief 启用通用看门狗监控
  */
+#ifndef FLYOS_USE_WATCHDOG
 #define FLYOS_USE_WATCHDOG                  1
+#endif
 
 /**
  * @brief 触发故障安全前的最大连续故障数

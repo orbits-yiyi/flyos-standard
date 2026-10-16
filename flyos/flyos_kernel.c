@@ -62,6 +62,7 @@ static struct {
 
 /* 空闲任务栈 */
 static flyos_u8_t idle_task_stack[FLYOS_IDLE_STACK_SIZE]    FLYOS_ALIGNED(8);
+static flyos_tcb_t idle_task_tcb;
 
 /*===========================================================================*/
 /* 内核内部函数原型                                                            */
@@ -258,7 +259,9 @@ static void delta_queue_wake_task(flyos_tcb_t *task)
 		task->state = FLYOS_TASK_READY;
 
         /* 等待IPC超时唤醒，将任务同步从等待队列中删除 */
+#if FLYOS_USE_SEMAPHORE || FLYOS_USE_MUTEX || FLYOS_USE_QUEUE || FLYOS_USE_EVENT || FLYOS_USE_MAILBOX
         flyos_ipc_remove_task_from_wait_list(task);
+#endif
 	} else {
 		/* 任务delay正常唤醒 */
 		task->error_code = FLYOS_OK;
@@ -510,7 +513,7 @@ flyos_err_t flyos_kernel_init(void)
 		.time_slice = FLYOS_TIME_SLICE_TICKS
 	};
 
-	flyos_tcb_t *idle_task = flyos_task_create(NULL, &idle_config);
+	flyos_tcb_t *idle_task = flyos_task_create(&idle_task_tcb, &idle_config);
 	if (idle_task == NULL || !verify_task_integrity(idle_task)) {
 		return FLYOS_ERROR;
 	}
@@ -629,9 +632,6 @@ flyos_tcb_t* flyos_task_create(
 		}
 #else
 		/* 堆未启用时，动态创建失败 */
-		if (flags & FLYOS_TASK_FLAG_STACK_DYNAMIC) {
-			flyos_mem_free(stack_buffer);
-		}
 		return NULL;
 #endif
 	} else {
@@ -832,6 +832,21 @@ flyos_err_t flyos_task_set_priority(flyos_tcb_t *task, flyos_u8_t priority)
 }
 
 /**
+ * @brief 将当前任务加入延迟队列
+ * @note 调用方须持有内核临界区，时间计算与入队不得被tick分隔。
+ */
+static void block_current_task(flyos_tick_t ticks)
+{
+	flyos_tcb_t *task = scheduler.current_task;
+	flyos_remove_ready_list(task);
+	task->state = FLYOS_TASK_BLOCK;
+	task->block_reason = FLYOS_BLOCK_DELAY;
+	task->block_object = NULL;
+	task->error_code = FLYOS_OK;
+	flyos_delta_queue_insert(task, ticks);
+}
+
+/**
  * @brief 延迟当前任务指定tick数
  */
 flyos_err_t flyos_task_delay(flyos_tick_t ticks)
@@ -844,13 +859,7 @@ flyos_err_t flyos_task_delay(flyos_tick_t ticks)
 
     /* 主动阻塞当前任务，将当前任务从就绪列表中移除 */
 	flyos_tcb_t *task = scheduler.current_task;
-	flyos_remove_ready_list(task);
-	task->state = FLYOS_TASK_BLOCK;
-	task->block_reason = FLYOS_BLOCK_DELAY;
-    task->block_object = NULL;
-
-    /* 将任务插入Delta队列 */
-	flyos_delta_queue_insert(task, ticks);
+	block_current_task(ticks);
 
 	flyos_exit_critical(level);
 
@@ -861,7 +870,8 @@ flyos_err_t flyos_task_delay(flyos_tick_t ticks)
 }
 
 /**
- * @brief 延迟到绝对时间点
+ * @brief 延迟到下一个周期释放点
+ * @note 保留到期让出行为，允许完整的32位周期范围。
  */
 flyos_err_t flyos_task_delay_until(flyos_tick_t *previous_wake_time, flyos_tick_t increment)
 {
@@ -870,25 +880,51 @@ flyos_err_t flyos_task_delay_until(flyos_tick_t *previous_wake_time, flyos_tick_
 	}
 
 	flyos_base_t level = flyos_enter_critical();
-
-	flyos_tick_t current_time = flyos_kernel_get_tick_count();
-	flyos_tick_t target_time = *previous_wake_time + increment;
-
-	/* 更新上次唤醒时间 */
-	*previous_wake_time = target_time;
-
-	/* 计算延迟，delay为无符号数，无需额外处理tick溢出情况 */
-	flyos_tick_t delay;
-	if (target_time > current_time) {
-		delay = target_time - current_time;
-	} else {
-		/* 错过截止时间时，延迟 1 tick */
-		delay = 1;
+	if (!scheduler.started || scheduler.current_task == NULL || scheduler.lock_nesting != 0) {
+		flyos_exit_critical(level);
+		return FLYOS_INVALID;
 	}
 
+	flyos_tick_t previous = *previous_wake_time;
+	flyos_tick_t current = scheduler.tick_count;
+	flyos_tick_t target = previous + increment;
+	bool is_future;
+	/* 以此前释放点识别回绕；该释放点距当前必须不足一个完整tick周期。 */
+	if (current < previous) {
+		is_future = target < previous && target > current;
+	} else {
+		is_future = target < previous || target > current;
+	}
+	*previous_wake_time = target;
+	flyos_tcb_t *task = scheduler.current_task;
+	block_current_task(is_future ? target - current : 1U);
 	flyos_exit_critical(level);
+	flyos_scheduler();
+	return task->error_code;
+}
 
-	return flyos_task_delay(delay);
+/**
+ * @brief 等待至绝对tick截止，已到期则立即返回
+ */
+flyos_err_t flyos_task_sleep_until(flyos_tick_t deadline)
+{
+	flyos_base_t level = flyos_enter_critical();
+	if (!scheduler.started || scheduler.current_task == NULL || scheduler.lock_nesting != 0) {
+		flyos_exit_critical(level);
+		return FLYOS_INVALID;
+	}
+
+	/* 绝对截止采用半范围比较，到期直接返回，不改变周期接口的语义。 */
+	flyos_tick_t remaining = deadline - scheduler.tick_count;
+	if (remaining == 0U || remaining > INT32_MAX) {
+		flyos_exit_critical(level);
+		return FLYOS_OK;
+	}
+	flyos_tcb_t *task = scheduler.current_task;
+	block_current_task(remaining);
+	flyos_exit_critical(level);
+	flyos_scheduler();
+	return task->error_code;
 }
 
 /**
@@ -1140,11 +1176,14 @@ void flyos_systick_handler(void)
 	flyos_base_t level = flyos_enter_critical();
 
 	scheduler.tick_count ++;
+#if FLYOS_USE_TASK_WATCHDOG || FLYOS_USE_STACK_MONITOR || FLYOS_USE_CPU_USAGE
 	flyos_tick_t current_tick = scheduler.tick_count;
+#endif
 
 	/* 处理 Delta 队列到期任务 */
 	delta_queue_deal(delta_queue_wake_task);
 
+#if FLYOS_USE_TIME_SLICING
 	/* 处理当前任务的时间片 */
 	flyos_tcb_t *curr = scheduler.current_task;
 	if (curr == NULL) {
@@ -1168,6 +1207,7 @@ void flyos_systick_handler(void)
 	}
 
 timeslice_end:
+#endif
 
 	flyos_exit_critical(level);
 
@@ -1207,6 +1247,11 @@ timeslice_end:
  */
 void flyos_context_switch(void)
 {
+	/* PendSV可能在加锁前已挂起；执行时必须再次检查调度锁。 */
+	if (!scheduler.started || scheduler.lock_nesting != 0) {
+		return;
+	}
+
 	/* 选择下一个任务 */
 	flyos_u8_t highest_priority = find_highest_priority();
 	flyos_tcb_t *next_task = scheduler.ready_list[highest_priority];
@@ -1250,6 +1295,15 @@ void flyos_context_switch(void)
  * @brief 空闲任务钩子函数
  */
 FLYOS_WEAK void flyos_idle_hook(void)
+{
+	/* 用户可重写 */
+}
+
+/**
+ * @brief 默认tick钩子函数
+ * @note 提供默认定义，避免无应用覆写时调用未定义的弱符号。
+ */
+FLYOS_WEAK void flyos_tick_hook(void)
 {
 	/* 用户可重写 */
 }
