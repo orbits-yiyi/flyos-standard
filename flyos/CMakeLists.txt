@@ -57,6 +57,12 @@ endif()
 set(FLYOS_PORT_SOURCES ${FLYOS_PORT_DIR}/flyos_port.c)
 set(FLYOS_PORT_ASM_SOURCES ${FLYOS_PORT_DIR}/flyos_port_asm.s)
 
+# 汇编与 C 使用同一份配置，保留原 .s 文件名。
+enable_language(ASM)
+set_source_files_properties(${FLYOS_PORT_ASM_SOURCES}
+    PROPERTIES COMPILE_FLAGS "-x assembler-with-cpp"
+)
+
 message(STATUS "端口目录：${FLYOS_PORT_DIR}")
 
 # ----------------------------------------------------------------------------
@@ -83,6 +89,14 @@ target_include_directories(flyos_kernel PUBLIC
 target_compile_definitions(flyos_kernel PUBLIC
     FLYOS_PLATFORM=${PLATFORM_MACRO_${FLYOS_PLATFORM}}
 )
+
+# 使用方可提供设备头和纯宏配置头，不绑定具体工程路径。
+if(DEFINED FLYOS_CONFIG_HEADER)
+    target_compile_definitions(flyos_kernel PUBLIC FLYOS_CONFIG_HEADER="${FLYOS_CONFIG_HEADER}")
+endif()
+if(DEFINED FLYOS_PORT_CORE_HEADER)
+    target_compile_definitions(flyos_kernel PRIVATE FLYOS_PORT_CORE_HEADER="${FLYOS_PORT_CORE_HEADER}")
+endif()
 
 # 关联平台 HAL 或 SDK 依赖
 # 依赖目标允许缺省，但缺省后平台功能可能受限

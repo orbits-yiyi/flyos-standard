@@ -70,6 +70,11 @@
 #ifndef FLYOS_PORT_CONFIG_H
 #define FLYOS_PORT_CONFIG_H
 
+/* 配置头同时供 C 与汇编使用，只允许包含预处理定义。 */
+#ifdef FLYOS_CONFIG_HEADER
+	#include FLYOS_CONFIG_HEADER
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -95,7 +100,6 @@ extern "C" {
  */
 #ifndef FLYOS_PLATFORM
 	/* 如果未通过 CMake 定义，使用默认平台 */
-	#warning "FLYOS_PLATFORM not defined by build system, using default s32k34x"
 	#define FLYOS_PLATFORM          FLYOS_PLATFORM_S32K34X
 #endif
 
@@ -110,8 +114,12 @@ extern "C" {
 	/*-----------------------------------------------------------------------*/
 
 	/* CPU配置 */
-	#define FLYOS_CPU_CLOCK_HZ      168000000UL   /**< CPU时钟：168 MHz */
+	#ifndef FLYOS_CPU_CLOCK_HZ
+	#define FLYOS_CPU_CLOCK_HZ      168000000   /**< CPU时钟：168 MHz */
+	#endif
+	#ifndef FLYOS_FPU_ENABLE
     #define FLYOS_FPU_ENABLE        1             /**< 启用FPU支持 */
+	#endif
 
 #elif (FLYOS_PLATFORM == FLYOS_PLATFORM_S32K34X)
 
@@ -120,8 +128,12 @@ extern "C" {
 	/*-----------------------------------------------------------------------*/
 
 	/* CPU配置 */
-	#define FLYOS_CPU_CLOCK_HZ      160000000UL   /**< CPU时钟：160 MHz */
+	#ifndef FLYOS_CPU_CLOCK_HZ
+	#define FLYOS_CPU_CLOCK_HZ      160000000   /**< CPU时钟：160 MHz */
+	#endif
+	#ifndef FLYOS_FPU_ENABLE
     #define FLYOS_FPU_ENABLE        1             /**< 启用FPU支持 */
+	#endif
 #else
 	#error "不支持的平台！请定义FLYOS_PLATFORM"
 #endif
@@ -143,9 +155,43 @@ extern "C" {
  */
 #define FLYOS_SYSTICK_RELOAD_VALUE  ((FLYOS_CPU_CLOCK_HZ / FLYOS_TICK_RATE_HZ) - 1)
 
+/* C 与汇编使用相同的中断阈值；使用方可覆盖缺省值。 */
+#ifndef configMAX_SYSCALL_INTERRUPT_PRIORITY
+	#define configMAX_SYSCALL_INTERRUPT_PRIORITY    0xB0
+#endif
+#ifndef FLYOS_PORT_NVIC_PRIORITY_BITS
+	#define FLYOS_PORT_NVIC_PRIORITY_BITS           4
+#endif
+#ifndef FLYOS_PORT_PRIORITY_GROUPING
+	#define FLYOS_PORT_PRIORITY_GROUPING            0
+#endif
+#ifndef FLYOS_PORT_KERNEL_INTERRUPT_PRIORITY
+	#define FLYOS_PORT_KERNEL_INTERRUPT_PRIORITY   ((1 << FLYOS_PORT_NVIC_PRIORITY_BITS) - 1)
+#endif
+
 /*===========================================================================*/
 /* 平台验证                                                                  */
 /*===========================================================================*/
+
+/* BASEPRI 使用已编码优先级，所有实现位必须用于抢占。 */
+#if FLYOS_PORT_NVIC_PRIORITY_BITS < 1 || FLYOS_PORT_NVIC_PRIORITY_BITS > 7
+	#error "Invalid NVIC priority width"
+#endif
+#if FLYOS_PORT_PRIORITY_GROUPING < 0 || FLYOS_PORT_PRIORITY_GROUPING > (7 - FLYOS_PORT_NVIC_PRIORITY_BITS)
+	#error "NVIC grouping must use all priority bits for preemption"
+#endif
+#if configMAX_SYSCALL_INTERRUPT_PRIORITY <= 0 || configMAX_SYSCALL_INTERRUPT_PRIORITY > 255
+	#error "Invalid BASEPRI threshold"
+#endif
+#if (configMAX_SYSCALL_INTERRUPT_PRIORITY & ((1 << (8 - FLYOS_PORT_NVIC_PRIORITY_BITS)) - 1)) != 0
+	#error "BASEPRI threshold uses unimplemented priority bits"
+#endif
+#if FLYOS_PORT_KERNEL_INTERRUPT_PRIORITY != ((1 << FLYOS_PORT_NVIC_PRIORITY_BITS) - 1)
+	#error "PendSV and SysTick must use the lowest interrupt priority"
+#endif
+#if FLYOS_FPU_ENABLE != 0 && FLYOS_FPU_ENABLE != 1
+	#error "FLYOS_FPU_ENABLE must be 0 or 1"
+#endif
 
 /* 编译时检查 */
 #if (FLYOS_CPU_CLOCK_HZ < 1000000)

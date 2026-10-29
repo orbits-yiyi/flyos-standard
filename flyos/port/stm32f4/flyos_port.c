@@ -15,11 +15,22 @@
 #if (FLYOS_PLATFORM == FLYOS_PLATFORM_STM32F4)
 
 /* STM32 HAL头文件 */
-#include "stm32f4xx.h"
+#ifdef FLYOS_PORT_CORE_HEADER
+	#include FLYOS_PORT_CORE_HEADER
+#else
+	#include "stm32f4xx.h"
+#endif
 
 /*===========================================================================*/
 /* 当前TCB指针                                                               */
 /*===========================================================================*/
+
+#if __NVIC_PRIO_BITS != FLYOS_PORT_NVIC_PRIORITY_BITS
+#error "Configured priority width does not match the CMSIS device"
+#endif
+#if FLYOS_FPU_ENABLE && (!defined(__FPU_PRESENT) || __FPU_PRESENT != 1)
+#error "FLYOS_FPU_ENABLE requires an FPU-capable device"
+#endif
 
 volatile void *volatile px_current_tcb = NULL;
 
@@ -32,41 +43,131 @@ volatile void *volatile px_current_tcb = NULL;
  */
 static volatile uint32_t ux_critical_nesting = 0;
 
+/* 仅用于端口内部的上下文检查与不可返回错误出口。 */
+void prv_task_exit_error(void) FLYOS_NORETURN;
+extern void flyos_port_start_first_task(void) FLYOS_NORETURN;
+
+static void prv_check_api_context(void)
+{
+	uint32_t exception = __get_IPSR();
+
+	if (exception == 0) {
+		if ((__get_CONTROL() & 1U) != 0) {
+			prv_task_exit_error();
+		}
+		return;
+	}
+
+	/* 外部中断的异常编号从 16 开始；内核只允许 SysTick 和 PendSV。 */
+	if (exception < 16U && exception != (uint32_t)(SysTick_IRQn + 16) &&
+		exception != (uint32_t)(PendSV_IRQn + 16)) {
+		prv_task_exit_error();
+	}
+	IRQn_Type irq = (IRQn_Type)((int32_t)exception - 16);
+	if (NVIC_GetPriorityGrouping() != FLYOS_PORT_PRIORITY_GROUPING ||
+		NVIC_GetPriority(irq) < (configMAX_SYSCALL_INTERRUPT_PRIORITY >> (8 - FLYOS_PORT_NVIC_PRIORITY_BITS))) {
+		prv_task_exit_error();
+	}
+}
+
+/**
+ * @brief 读取并提升BASEPRI
+ * @return 原BASEPRI值
+ */
+uint32_t ul_port_raise_basepri(void)
+{
+	uint32_t pri_mask = __get_PRIMASK();
+	__disable_irq();
+	uint32_t ul_original_basepri = __get_BASEPRI();
+
+	/* BASEPRI 数值越小屏蔽越严格，不能放宽外层已存在的屏蔽。 */
+	if (ul_original_basepri == 0 || ul_original_basepri > configMAX_SYSCALL_INTERRUPT_PRIORITY) {
+		__set_BASEPRI(configMAX_SYSCALL_INTERRUPT_PRIORITY);
+	}
+	__DSB();
+	__ISB();
+	__set_PRIMASK(pri_mask);
+	return ul_original_basepri;
+}
+
+/**
+ * @brief 提升BASEPRI以禁用中断，禁用RTOS系统调用中断
+ */
+void v_port_raise_basepri(void)
+{
+	(void) ul_port_raise_basepri();
+}
+
+/**
+ * @brief 设置BASEPRI值
+ * @param ul_new_mask_value 新的BASEPRI值（0 = 使能所有中断）
+ */
+void v_port_set_basepri(uint32_t ul_new_mask_value)
+{
+	uint32_t pri_mask = __get_PRIMASK();
+	__disable_irq();
+	__set_BASEPRI(ul_new_mask_value);
+	__DSB();
+	__ISB();
+	__set_PRIMASK(pri_mask);
+}
+
+
 /**
  * @brief 进入临界区
  */
 flyos_base_t flyos_enter_critical(void)
 {
+	prv_check_api_context();
+	uint32_t pri_mask = __get_PRIMASK();
+	__disable_irq();
+
 	/* 在优先级阈值处禁用中断 */
 	uint32_t level = ul_port_raise_basepri();
 
 	/* 递增嵌套计数器 */
+	if (ux_critical_nesting == UINT32_MAX) {
+		prv_task_exit_error();
+	}
 	ux_critical_nesting ++;
+	__set_PRIMASK(pri_mask);
 
 	/* 返回之前的中断状态 */
 	return level;
 }
-
 /**
  * @brief 退出临界区
  */
 void flyos_exit_critical(flyos_base_t level)
 {
+	prv_check_api_context();
+	uint32_t pri_mask = __get_PRIMASK();
+	__disable_irq();
+
 	/* 验证嵌套深度 */
 	if (ux_critical_nesting == 0) {
-#if FLYOS_USE_ASSERT
-		flyos_assert_failed(__FILE__, __LINE__);
-#endif
-		return;
+		prv_task_exit_error();
 	}
 
-	/* 递减嵌套计数器 */
+	/* 递减嵌套计数器，按逆序恢复对应调用的 BASEPRI。 */
 	ux_critical_nesting --;
+	v_port_set_basepri(level);
+	__set_PRIMASK(pri_mask);
+}
+/**
+ * @brief 从ISR进入临界区
+ */
+flyos_base_t flyos_enter_critical_from_isr(void)
+{
+	return flyos_enter_critical();
+}
 
-	/* 仅在完全退出嵌套时恢复中断 */
-	if (ux_critical_nesting == 0) {
-		v_port_set_basepri(level);
-	}
+/**
+ * @brief 从ISR退出临界区
+ */
+void flyos_exit_critical_from_isr(flyos_base_t level)
+{
+	flyos_exit_critical(level);
 }
 
 /**
@@ -86,27 +187,28 @@ flyos_u32_t flyos_get_critical_nesting(void)
  */
 void flyos_port_init(void)
 {
-	/* 设置PendSV为最低优先级（0xFF） */
-	NVIC_SetPriority(PendSV_IRQn, 0xFF);
+	prv_check_api_context();
+	SysTick->CTRL = 0;
+	SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
 
-	/* 设置SysTick为最低优先级（0xFF） */
-	NVIC_SetPriority(SysTick_IRQn, 0xFF);
-
-	/* 设置SVCall为最高优先级（0x00） */
-	NVIC_SetPriority(SVCall_IRQn, 0x00);
+	/* 设置 PendSV、SysTick 为最低优先级，SVCall 为最高优先级。 */
+	NVIC_SetPriorityGrouping(FLYOS_PORT_PRIORITY_GROUPING);
+	NVIC_SetPriority(PendSV_IRQn, FLYOS_PORT_KERNEL_INTERRUPT_PRIORITY);
+	NVIC_SetPriority(SysTick_IRQn, FLYOS_PORT_KERNEL_INTERRUPT_PRIORITY);
+	NVIC_SetPriority(SVCall_IRQn, 0);
 
 	/* 如果配置了FPU，则启用 */
-#if FLYOS_FPU_ENABLE && (__FPU_PRESENT == 1) && (__FPU_USED == 1)
-	SCB->CPACR |= (0xFUL << 20); /* CP10/CP11完全访问 */
+#if FLYOS_FPU_ENABLE
+	SCB->CPACR |= (0xFUL << 20);
 	__DSB();
 	__ISB();
+	FPU->FPCCR |= FPU_FPCCR_ASPEN_Msk | FPU_FPCCR_LSPEN_Msk;
 #endif
 
 	/* 清除当前TCB指针 */
 	px_current_tcb = NULL;
 	ux_critical_nesting = 0;
 }
-
 /*===========================================================================*/
 /* 栈初始化                                                                  */
 /*===========================================================================*/
@@ -117,24 +219,27 @@ void flyos_port_init(void)
  */
 void prv_task_exit_error(void)
 {
-	volatile uint32_t ul_dummy = 0;
-
-	/* 防止编译器警告 */
-	(void) ul_dummy;
-
-	/* 在此挂起 */
-	flyos_port_disable_interrupts();
+	/* 错误钩子即使返回，也不能继续执行损坏的上下文。 */
+	__disable_irq();
+	flyos_assert_failed(__FILE__, __LINE__);
 	while (1) {
-		ul_dummy++;
+		__WFI();
 	}
 }
-
 /**
  * @brief 初始化任务栈
  */
 void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
 						void (*entry)(void*), void *param)
 {
+	/* 初始现场为 8 字硬件帧和 9 字软件帧，另留对齐及保护空间。 */
+	const size_t minimum_size = 17U * sizeof(uint32_t) + FLYOS_BYTE_ALIGNMENT;
+	if (stack_buffer == NULL || entry == NULL || stack_size < minimum_size ||
+		((uintptr_t)stack_buffer % FLYOS_BYTE_ALIGNMENT) != 0 ||
+		(stack_size % FLYOS_BYTE_ALIGNMENT) != 0) {
+		return NULL;
+	}
+
 	uint32_t *px_top_of_stack = (uint32_t*)((uint8_t*)stack_buffer + stack_size);
 
 #if FLYOS_USE_STACK_CHECK
@@ -144,7 +249,7 @@ void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
 #endif
 
 	/* 对齐栈指针到8字节（AAPCS要求） */
-	px_top_of_stack = (uint32_t*)(((uint32_t)px_top_of_stack) & ~0x7UL);
+	px_top_of_stack = (uint32_t*)(((uintptr_t)px_top_of_stack) & ~(uintptr_t)(FLYOS_BYTE_ALIGNMENT - 1));
 	px_top_of_stack--;
 
 	/* ----------------------------- 硬件异常帧（Cortex-M自动保存） -------------------------------- */
@@ -154,11 +259,11 @@ void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
 	px_top_of_stack--;
 
 	/* PC - 任务入口点（清除LSB以适应Thumb模式） */
-	*px_top_of_stack = ((uint32_t)entry) & 0xFFFFFFFEUL;
+	*px_top_of_stack = ((uint32_t)(uintptr_t)entry) & 0xFFFFFFFEUL;
 	px_top_of_stack--;
 
 	/* LR - 任务退出错误处理 */
-	*px_top_of_stack = (uint32_t)prv_task_exit_error;
+	*px_top_of_stack = (uint32_t)(uintptr_t)prv_task_exit_error;
 	px_top_of_stack--;
 
 	/* R12 */
@@ -178,7 +283,7 @@ void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
 	px_top_of_stack--;
 
 	/* R0 - 任务参数 */
-	*px_top_of_stack = (uint32_t)param;
+	*px_top_of_stack = (uint32_t)(uintptr_t)param;
 	px_top_of_stack--;
 
 	/* -------------------------------- EXC_RETURN值 --------------------------------- */
@@ -209,6 +314,14 @@ void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
 	return px_top_of_stack;
 }
 
+/**
+ * @brief 获取实际 CPU 时钟；使用方可覆盖此弱缺省实现
+ */
+FLYOS_WEAK uint32_t flyos_port_get_cpu_clock_hz(void)
+{
+	return FLYOS_CPU_CLOCK_HZ;
+}
+
 /*===========================================================================*/
 /* 调度器启动                                                                */
 /*===========================================================================*/
@@ -218,41 +331,83 @@ void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
  */
 void flyos_port_start_scheduler(void)
 {
-	/* 配置SysTick为1ms滴答 */
-	uint32_t ulReloadValue = (FLYOS_CPU_CLOCK_HZ / FLYOS_TICK_RATE_HZ) - 1UL;
+	prv_check_api_context();
+	uint32_t clock_hz = flyos_port_get_cpu_clock_hz();
+	uint32_t cycles = clock_hz / FLYOS_TICK_RATE_HZ;
 
-	/* SysTick寄存器 */
-	SysTick->VAL = 0UL;                  /* 清除当前值 */
-	SysTick->LOAD = ulReloadValue;       /* 设置重载值 */
-	SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk |   /* 使用处理器时钟 */
-	                SysTick_CTRL_TICKINT_Msk |     /* 使能SysTick中断 */
-	                SysTick_CTRL_ENABLE_Msk;       /* 使能SysTick */
-
-	/* 验证px_current_tcb已设置 */
-	if (px_current_tcb == NULL) {
-		while (1);  /* 致命错误 */
+	/* 验证首任务和 SysTick 周期，失败时保持时基关闭。 */
+	if (__get_IPSR() != 0 || px_current_tcb == NULL ||
+		((const volatile flyos_tcb_t *)px_current_tcb)->stack_pointer == NULL ||
+		ux_critical_nesting != 0 || cycles == 0 ||
+		cycles - 1U > SysTick_LOAD_RELOAD_Msk || clock_hz % FLYOS_TICK_RATE_HZ != 0) {
+		prv_task_exit_error();
 	}
 
-	/* 使用SVC启动第一个任务 */
-	__asm volatile(
-		"   ldr r0, =0xE000ED08             \n" /* 加载VTOR寄存器的物理地址到r0 */
-		"   ldr r0, [r0]                    \n" /* 读取VTOR寄存器的值，即向量表的起始基地址 */
-		"   ldr r0, [r0]                    \n" /* 从向量表基地址读取4字节的值，系统初始MSP的栈顶地址 */
-		"   msr msp, r0                     \n" /* 将初始栈顶地址写入MSP寄存器，初始化主栈指针 */
-		"   mov r0, #0                      \n"
-		"   msr control, r0                 \n" /* 特权模式清除CONTROL寄存器，使用MSP */
-		"   isb                             \n" /* 指令同步屏障，确保前面的MSR/CONTROL配置指令执行完成，无流水线乱序 */
-		"   cpsie i                         \n" /* 全局使能IRQ普通中断 (Clear PRIMASK, Enable Interrupts) */
-		"   cpsie f                         \n" /* 全局使能FIQ快速中断/故障异常 (Clear FAULTMASK, Enable Faults) */
-		"   dsb                             \n" /* 数据同步屏障，确保所有数据访问操作完成，内存状态同步 */
-		"   isb                             \n" /* 指令同步屏障，确保所有配置生效，刷新流水线，取指重新同步 */
-		"   svc %0                          \n" /* 触发SVC软中断，传递SVC功能号 */
-		"   nop                             \n" /* 占位 */
-		:: "i" (FLYOS_SVC_START_SCHEDULER)  	/* %0 替换为宏定义的SVC功能号，立即数传参 */
-	);
+	/* 首任务 PSP 安装前屏蔽调度异常，优先级为零的 SVC 可启动任务。 */
+	__disable_irq();
+	__set_BASEPRI(configMAX_SYSCALL_INTERRUPT_PRIORITY);
+	SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
+	SysTick->LOAD = cycles - 1U;
+	SysTick->VAL = 0;
+	SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk;
 
-	/* 不会执行到当前位置 */
-	while (1);
+	/* 汇编入口切换 MSP 后不再访问 C 栈帧。 */
+	flyos_port_start_first_task();
+}
+
+/**
+ * @brief 使用BASEPRI禁用中断
+ */
+void flyos_port_disable_interrupts(void)
+{
+	v_port_raise_basepri();
+}
+
+/**
+ * @brief 使能中断
+ */
+void flyos_port_enable_interrupts(void)
+{
+	v_port_set_basepri(0);
+}
+
+/**
+ * @brief 使用PendSV触发上下文切换
+ */
+void flyos_port_yield(void)
+{
+	prv_check_api_context();
+	SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
+	__DSB();
+	__ISB();
+}
+
+/**
+ * @brief 内存屏障
+ */
+void flyos_port_memory_barrier(void)
+{
+	__DMB();
+}
+
+void flyos_port_instruction_barrier(void)
+{
+	__ISB();
+}
+
+void flyos_port_data_barrier(void)
+{
+	__DSB();
+}
+
+/**
+ * @brief 系统滴答中断入口
+ */
+void flyos_systick_irq_handler(void)
+{
+	flyos_base_t level = flyos_enter_critical();
+	flyos_systick_handler();
+	flyos_exit_critical(level);
 }
 
 #endif /* FLYOS_PLATFORM == FLYOS_PLATFORM_STM32F4 */

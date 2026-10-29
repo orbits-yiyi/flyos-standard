@@ -11,6 +11,8 @@
  *          - PendSV处理器用于上下文切换
  */
 
+#include "../flyos_port_config.h"
+
 /*---------------------------------------------------------------------------*/
 /* 汇编器指令：指定汇编语法，目标处理器架构及使用Thumb指令集                          */
 /*---------------------------------------------------------------------------*/
@@ -24,6 +26,7 @@
     .extern flyos_context_switch
     .extern px_current_tcb
     .extern flyos_systick_handler
+    .extern prv_task_exit_error
 
 /*---------------------------------------------------------------------------*/
 /* 全局符号声明：将当前文件中定义的函数/变量进行全局声明                              */
@@ -34,8 +37,30 @@
 /*---------------------------------------------------------------------------*/
 /* 常量定义                                                                   */
 /*---------------------------------------------------------------------------*/
-    .equ configMAX_SYSCALL_INTERRUPT_PRIORITY, 0xB0
     .equ FLYOS_SVC_START_SCHEDULER, 0xFF
+
+/*---------------------------------------------------------------------------*/
+/* 首任务启动 - 独立汇编入口切换MSP，避免破坏C函数栈帧                          */
+/*---------------------------------------------------------------------------*/
+    .global flyos_port_start_first_task
+    .type flyos_port_start_first_task, %function
+    .thumb_func
+flyos_port_start_first_task:
+    ldr r0, =0xE000ED08
+    ldr r0, [r0]
+    ldr r0, [r0]
+    msr msp, r0
+    mov r0, #0
+    msr control, r0
+    isb
+    /* 保留BASEPRI屏蔽，PSP安装前仅允许最高优先级SVC启动任务。 */
+    cpsie i
+    cpsie f
+    dsb
+    isb
+    svc FLYOS_SVC_START_SCHEDULER
+    b prv_task_exit_error
+    .size flyos_port_start_first_task, .-flyos_port_start_first_task
 
 /*---------------------------------------------------------------------------*/
 /* SVC中断 - 启动第一个任务                                                     */
@@ -59,11 +84,18 @@ flyos_svc_handler:
     bne SVC_NotFYOS
 
 SVC_StartScheduler:
+    /* 启动只允许来自MSP，任务不能重复触发启动。 */
+    tst lr, #4
+    bne prv_task_exit_error
     /* 获取当前TCB指针 */
     ldr r3, =px_current_tcb          /* 第一个任务的TCB指针 */
 
     ldr r1, [r3]                     /* 加载TCB指针 */
+    cmp r1, #0
+    beq Port_InvalidContext
     ldr r0, [r1]                     /* 从TCB加载栈指针 */
+    cmp r0, #0
+    beq Port_InvalidContext
 
     /* 恢复软件帧（R4-R11, EXC_RETURN） */
     ldmia r0!, {r4-r11, r14}         /* 弹出R4-R11及EXC_RETURN到LR */
@@ -75,6 +107,8 @@ SVC_StartScheduler:
     /* 使能中断 */
     mov r0, #0
     msr basepri, r0
+    dsb
+    isb
 
     /* 使用LR中的EXC_RETURN值返回，恢复硬件帧（R0-R3, R12, LR, PC, xPSR） */
     bx r14
@@ -83,6 +117,8 @@ SVC_NotFYOS:
     /* 非flyos启动SVC，返回允许非RTOS操作 */
     bx lr
 
+    .size flyos_svc_handler, .-flyos_svc_handler
+
 /*---------------------------------------------------------------------------*/
 /* PendSV处理器 - 上下文切换                                                  */
 /*---------------------------------------------------------------------------*/
@@ -90,26 +126,43 @@ SVC_NotFYOS:
     .type flyos_pendsv_handler, %function
     .thumb_func
 flyos_pendsv_handler:
-    /* 使用BASEPRI禁用中断 */
+    /* 保存PRIMASK和BASEPRI，不能放宽外层更严格的屏蔽。 */
+    mrs r2, primask
+    cpsid i
+    mrs r1, basepri
+    push {r1, r2}
     mov r0, #configMAX_SYSCALL_INTERRUPT_PRIORITY
-    cpsid i                          /* 全局禁用中断 */
-    msr basepri, r0                  /* 设置BASEPRI阈值 */
-    dsb                              /* 数据同步屏障 */
-    isb                              /* 指令同步屏障 */
-    cpsie i                          /* 使能中断 */
+    cmp r1, #0
+    beq Port_RaiseMask
+    cmp r1, r0
+    bls Port_MaskReady
+Port_RaiseMask:
+    msr basepri, r0
+Port_MaskReady:
+    dsb
+    isb
+    msr primask, r2
 
     /* 保存当前任务上下文 */
     mrs r0, psp						 /* 获取当前任务的栈指针PSP */
     isb
+    cmp r0, #0
+    beq Port_InvalidContext
 
-    /* STM32F4 FPU是单精度，惰性保存会自动处理S0-S15 */
-    /* Cortex-M4没有S16-S31寄存器，此为M7专属 */
+#if FLYOS_FPU_ENABLE
+    /* 硬件处理S0-S15，软件保存Cortex-M4同样具备的S16-S31。 */
+    tst r14, #0x10
+    it eq
+    vstmdbeq r0!, {s16-s31}
+#endif
 
     stmdb r0!, {r4-r11, r14}         /* 保存软件帧，压入R4-R11和LR（EXC_RETURN） */
 
     ldr r3, =px_current_tcb			 /* 获取当前TCB指针，r3指向px_current_tcb */
 
     ldr r2, [r3]                     /* 加载当前TCB指针 */
+    cmp r2, #0
+    beq Port_InvalidContext
     str r0, [r2]                     /* 保存SP到TCB->stackPointer */
 
     /* 选择下一个任务，恢复下一个任务的上下文 */
@@ -118,19 +171,39 @@ flyos_pendsv_handler:
     ldmia sp!, {r3, r14}			 /* 恢复寄存器 */
 
     ldr r1, [r3]                     /* 从r3加载新的TCB指针到r1 */
+    cmp r1, #0
+    beq Port_InvalidContext
     ldr r0, [r1]                     /* 从新TCB加载SP */
+    cmp r0, #0
+    beq Port_InvalidContext
 
     ldmia r0!, {r4-r11, r14}         /* 恢复软件帧，弹出R4-R11和EXC_RETURN */
 
-    /* FPU上下文会被硬件惰性恢复 */
+#if FLYOS_FPU_ENABLE
+    /* 按EXC_RETURN恢复当前任务的浮点软件现场。 */
+    tst r14, #0x10
+    it eq
+    vldmiaeq r0!, {s16-s31}
+#endif
 
     msr psp, r0                      /* 设置PSP为新任务的栈指针 */
     isb
 
-    mov r0, #0                       /* 使能中断 */
-    msr basepri, r0
+    /* 恢复进入PendSV前的屏蔽状态。 */
+    pop {r1, r2}
+    cpsid i
+    msr basepri, r1
+    dsb
+    isb
+    msr primask, r2
 
     /* 返回到新任务，硬件将恢复R0-R3, R12, LR, PC, xPSR */
     bx r14
 
+    .size flyos_pendsv_handler, .-flyos_pendsv_handler
+
+Port_InvalidContext:
+    b prv_task_exit_error
+
+    .section .note.GNU-stack,"",%progbits
     .end

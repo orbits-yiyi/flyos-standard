@@ -42,7 +42,7 @@
  * 1. 临界区管理（flyos_enter_critical / flyos_exit_critical）
  * 2. 栈初始化（flyos_port_stack_init）
  * 3. 上下文切换（flyos_pendsv_handler）
- * 4. 系统滴答处理（flyos_systick_handler）
+ * 4. 系统滴答处理（flyos_systick_irq_handler）
  * 5. 中断优先级配置（flyos_port_init）
  *
  * @note   临界区使用 BASEPRI 寄存器，不会屏蔽所有中断
@@ -62,84 +62,6 @@
 
 #ifdef __cplusplus
 extern "C" {
-#endif
-
-/*===========================================================================*/
-/* 导入平台定义                                                              */
-/*===========================================================================*/
-
-#if (FLYOS_PLATFORM == FLYOS_PLATFORM_S32K34X)
-	/* S32K34x平台头文件 */
-	#include "Platform_Types.h"
-	#include "Mcal.h"
-	#ifdef S32K344
-		#include "S32K344_SCB.h"
-		#include "S32K344_NVIC.h"
-		#include "S32K344_SYSTICK.h"
-		#include "S32K344_MSCM.h"
-	#endif
-	#ifdef S32K342
-		#include "S32K342_SCB.h"
-		#include "S32K342_NVIC.h"
-		#include "S32K342_SYSTICK.h"
-		#include "S32K342_MSCM.h"
-	#endif
-#elif (FLYOS_PLATFORM == FLYOS_PLATFORM_STM32F4)
-	/* STM32F4平台头文件 */
-	/* 包含 STM32 HAL，提供 CMSIS 定义 */
-	#include "stm32f4xx.h"
-
-#else
-	#error "flyos_port.h不支持的平台"
-#endif
-
-/*===========================================================================*/
-/* 类CMSIS内联函数                                                           */
-/*===========================================================================*/
-
-#if (FLYOS_PLATFORM == FLYOS_PLATFORM_S32K34X)
-/* S32K34x平台需要自定义CMSIS函数 */
-
-/**
- * @brief 获取PRIMASK寄存器值
- * @return PRIMASK值
- */
-FLYOS_INLINE uint32_t __get_PRIMASK(void)
-{
-	uint32_t result;
-	__asm volatile("MRS %0, primask" : "=r" (result));
-	return result;
-}
-
-/**
- * @brief 设置PRIMASK寄存器值
- * @param pri_mask 要设置的PRIMASK值
- */
-FLYOS_INLINE void __set_PRIMASK(uint32_t pri_mask)
-{
-	__asm volatile("MSR primask, %0" : : "r" (pri_mask) : "memory");
-}
-
-/**
- * @brief 禁用所有中断
- */
-FLYOS_INLINE void __disable_irq(void)
-{
-	__asm volatile("cpsid i" : : : "memory");
-}
-
-/**
- * @brief 使能所有中断
- */
-FLYOS_INLINE void __enable_irq(void)
-{
-	__asm volatile("cpsie i" : : : "memory");
-}
-
-#elif (FLYOS_PLATFORM == FLYOS_PLATFORM_STM32F4)
-/* STM32F4平台使用 CMSIS 提供的函数，无需重复定义 */
-/* __get_PRIMASK, __set_PRIMASK, __disable_irq, __enable_irq 已由 stm32f4xx.h 提供 */
-
 #endif
 
 /*===========================================================================*/
@@ -171,38 +93,31 @@ FLYOS_INLINE void __enable_irq(void)
 #define FLYOS_SVC_YIELD                 0xFE
 
 /*===========================================================================*/
-/* 移植层宏                                                                  */
+/* 移植层操作                                                                */
 /*===========================================================================*/
 
 /**
  * @brief 使用BASEPRI禁用中断
  * @note 仅禁用优先级不高于configMAX_SYSCALL_INTERRUPT_PRIORITY的中断
  */
-#define flyos_port_disable_interrupts()    v_port_raise_basepri()
+void flyos_port_disable_interrupts(void);
 
 /**
  * @brief 使能中断
  */
-#define flyos_port_enable_interrupts()     v_port_set_basepri(0)
+void flyos_port_enable_interrupts(void);
 
 /**
  * @brief 使用PendSV触发上下文切换
  */
-#define portNVIC_INT_CTRL_REG          (*((volatile uint32_t *) 0xE000ED04))
-#define portNVIC_PENDSVSET_BIT         (1UL << 28UL)
-
-#define flyos_port_yield()                do { \
-										   portNVIC_INT_CTRL_REG = portNVIC_PENDSVSET_BIT; \
-										   __asm volatile("dsb" ::: "memory"); \
-										   __asm volatile("isb"); \
-									   } while (0)
+void flyos_port_yield(void);
 
 /**
  * @brief 内存屏障
  */
-#define flyos_port_memory_barrier()        __asm volatile("dmb" ::: "memory")
-#define flyos_port_instruction_barrier()   __asm volatile("isb")
-#define flyos_port_data_barrier()          __asm volatile("dsb" ::: "memory")
+void flyos_port_memory_barrier(void);
+void flyos_port_instruction_barrier(void);
+void flyos_port_data_barrier(void);
 
 /*===========================================================================*/
 /* 移植层函数                                                                */
@@ -321,24 +236,16 @@ void flyos_exit_critical(flyos_base_t level);
 
 /**
  * @brief 从ISR进入临界区
- * @return 之前的pri_mask值
- * @note 在ISR上下文中使用，禁用所有中断
+ * @return 之前的BASEPRI值
+ * @note 与普通临界区采用相同阈值，令牌须逆序配对
  */
-FLYOS_INLINE flyos_base_t flyos_enter_critical_from_isr(void)
-{
-	uint32_t pri_mask = __get_PRIMASK();
-	__disable_irq();
-	return pri_mask;
-}
+flyos_base_t flyos_enter_critical_from_isr(void);
 
 /**
  * @brief 从ISR退出临界区
- * @param level flyos_enter_critical_from_isr()返回的之前的pri_mask值
+ * @param level flyos_enter_critical_from_isr()返回的之前的BASEPRI值
  */
-FLYOS_INLINE void flyos_exit_critical_from_isr(flyos_base_t level)
-{
-	__set_PRIMASK(level);
-}
+void flyos_exit_critical_from_isr(flyos_base_t level);
 
 /**
  * @brief 获取临界区嵌套深度
@@ -352,6 +259,16 @@ FLYOS_INLINE void flyos_exit_critical_from_isr(flyos_base_t level)
  */
 flyos_u32_t flyos_get_critical_nesting(void);
 
+/**
+ * @brief 返回启动调度器时的实际 CPU 时钟
+ * @note 弱缺省返回 FLYOS_CPU_CLOCK_HZ，使用方可提供时钟钩子
+ */
+uint32_t flyos_port_get_cpu_clock_hz(void);
+
+void flyos_svc_handler(void);
+void flyos_pendsv_handler(void);
+void flyos_systick_irq_handler(void);
+
 /*===========================================================================*/
 /* 外部变量                                                                   */
 /*===========================================================================*/
@@ -363,66 +280,26 @@ flyos_u32_t flyos_get_critical_nesting(void);
 extern volatile void *volatile px_current_tcb;
 
 /*===========================================================================*/
-/* 内联移植层函数                                                            */
+/* 移植层底层函数                                                            */
 /*===========================================================================*/
 
 /**
  * @brief 提升BASEPRI以禁用中断，禁用RTOS系统调用中断
- * @note 内联以提高性能
+ * @note 保留调用前 PRIMASK 和更严格的 BASEPRI
  */
-FLYOS_INLINE void v_port_raise_basepri(void)
-{
-	uint32_t ul_new_basepri;
-
-	__asm volatile(
-		"   mov %0, %1                                  \n"
-		"   cpsid i                                     \n"
-		"   msr basepri, %0                             \n"
-		"   isb                                         \n"
-		"   dsb                                         \n"
-		"   cpsie i                                     \n"
-		: "=r" (ul_new_basepri)
-		: "i" (configMAX_SYSCALL_INTERRUPT_PRIORITY)
-		: "memory"
-	);
-}
+void v_port_raise_basepri(void);
 
 /**
  * @brief 设置BASEPRI值
  * @param ul_new_mask_value 新的BASEPRI值（0 = 使能所有中断）
  */
-FLYOS_INLINE void v_port_set_basepri(uint32_t ul_new_mask_value)
-{
-	__asm volatile(
-		"   msr basepri, %0 "
-		:: "r" (ul_new_mask_value)
-		: "memory"
-	);
-}
+void v_port_set_basepri(uint32_t ul_new_mask_value);
 
 /**
  * @brief 读取并提升BASEPRI
  * @return 原BASEPRI值
  */
-FLYOS_INLINE uint32_t ul_port_raise_basepri(void)
-{
-	uint32_t ul_original_basepri, ul_new_basepri;
-
-	__asm volatile(
-		"   mrs %0, basepri                             \n"
-		"   mov %1, %2                                  \n"
-		"   cpsid i                                     \n"
-		"   msr basepri, %1                             \n"
-		"   isb                                         \n"
-		"   dsb                                         \n"
-		"   cpsie i                                     \n"
-		: "=r" (ul_original_basepri), "=r" (ul_new_basepri)
-		: "i" (configMAX_SYSCALL_INTERRUPT_PRIORITY)
-		: "memory"
-	);
-
-	return ul_original_basepri;
-}
+uint32_t ul_port_raise_basepri(void);
 
 #ifdef __cplusplus
 }
