@@ -1,6 +1,6 @@
 ﻿/******************************************************************************
  * @file    flyos_port.h
- * @brief   FlyOS ARM Cortex-M4/M7 硬件抽象层
+ * @brief FlyOS ARM Cortex-M4/M7 硬件抽象层
  * @version 1.1.2
  * @date    2025-12-25
  * @author  yiyi
@@ -45,9 +45,9 @@
  * 4. 系统滴答处理（flyos_systick_irq_handler）
  * 5. 中断优先级配置（flyos_port_init）
  *
- * @note   临界区使用 BASEPRI 寄存器，不会屏蔽所有中断
- * @note   上下文切换在 PendSV 异常中完成，优先级最低
- * @note   SysTick 中断优先级应高于 PendSV
+ * @note 临界区使用 BASEPRI 寄存器，不会屏蔽所有中断
+ * @note 上下文切换在 PendSV 异常中完成，优先级最低
+ * @note SysTick 中断优先级应高于 PendSV
  *
  * @warning 临界区必须成对使用，避免嵌套不匹配
  * @warning PendSV 和 SysTick 优先级配置必须正确
@@ -73,24 +73,32 @@ extern "C" {
  * @note 优先级大于此值的中断在临界区中被禁用
  */
 #ifndef configMAX_SYSCALL_INTERRUPT_PRIORITY
-	#define configMAX_SYSCALL_INTERRUPT_PRIORITY    0xB0
+#define configMAX_SYSCALL_INTERRUPT_PRIORITY 0xB0
 #endif
 
 /**
  * @brief 栈增长方向（-1 = 向下增长）
  */
-#define FLYOS_STACK_GROWTH              (-1)
+#define FLYOS_STACK_GROWTH (-1)
 
 /**
  * @brief 字节对齐要求
  */
-#define FLYOS_BYTE_ALIGNMENT            8
+#define FLYOS_BYTE_ALIGNMENT 8
 
 /**
  * @brief FLYOS的SVC编号
  */
-#define FLYOS_SVC_START_SCHEDULER       0xFF
-#define FLYOS_SVC_YIELD                 0xFE
+#define FLYOS_SVC_START_SCHEDULER 0xFF
+#define FLYOS_SVC_YIELD           0xFE
+
+/*===========================================================================*/
+/* 端口与执行域构栈共用的现场布局                                             */
+/*===========================================================================*/
+
+#define FLYOS_FRAME_BASIC_BYTES    32U
+#define FLYOS_FRAME_SOFTWARE_BYTES 36U
+#define FLYOS_FRAME_XPSR_THUMB     0x01000000U
 
 /*===========================================================================*/
 /* 移植层操作                                                                */
@@ -183,8 +191,7 @@ void flyos_port_init(void);
  * @note 栈缓冲区必须8字节对齐
  * @note 栈向下增长(栈顶在低地址)
  */
-void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
-						void (*entry)(void*), void *param);
+void *flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size, void (*entry)(void *), void *param);
 
 /**
  * @brief 启动调度器
@@ -265,9 +272,78 @@ flyos_u32_t flyos_get_critical_nesting(void);
  */
 uint32_t flyos_port_get_cpu_clock_hz(void);
 
+/**
+ * @brief 获取空闲任务的静态栈缓冲区
+ * @return 可用栈起始地址，容量至少为 FLYOS_IDLE_STACK_SIZE。
+ * @note 缓冲区具有静态寿命，按 FLYOS_BYTE_ALIGNMENT 对齐。
+ * @note 默认端口自带缓冲区，自定义上下文实现须同时提供此接口。
+ */
+void *flyos_port_get_idle_stack(void);
+
+/**
+ * @brief SVC 异常入口
+ */
 void flyos_svc_handler(void);
+
+/**
+ * @brief PendSV 异常入口
+ */
 void flyos_pendsv_handler(void);
+
+/**
+ * @brief 系统滴答中断入口
+ */
 void flyos_systick_irq_handler(void);
+
+#if FLYOS_PLATFORM == FLYOS_PLATFORM_S32K34X
+/**
+ * @brief 检查硬件异常现场
+ * @note 范围为 [begin, end)，包含硬件对齐补字；读取寄存器前先检查边界。
+ */
+bool flyos_frame_hardware_valid(uintptr_t sp, uint32_t exc_return, uintptr_t begin, uintptr_t end, bool psp);
+
+/**
+ * @brief 检查硬件现场及向下保存软件现场所需的空间
+ */
+bool flyos_frame_save_valid(uintptr_t sp, uint32_t exc_return, uintptr_t begin, uintptr_t end);
+
+/**
+ * @brief 检查待恢复的软件现场与硬件现场
+ */
+bool flyos_frame_saved_valid(uintptr_t sp, uintptr_t begin, uintptr_t end);
+
+/**
+ * @brief 检查当前任务的现场保存范围
+ * @note 在 Handler 模式调用，本函数及调用链不得执行浮点指令。
+ */
+void flyos_port_context_validate(uintptr_t sp, uint32_t exc_return);
+
+/**
+ * @brief 记录当前任务已保存的栈指针
+ * @note 在 Handler 模式完成软件现场保存后调用。
+ */
+void flyos_port_context_save(uintptr_t saved_sp);
+
+/**
+ * @brief 检查并选择待恢复的任务现场
+ * @return 待恢复现场的栈指针。
+ * @note 在 Handler 模式调用，自定义实现须在恢复前安装对应内存权限。
+ */
+uintptr_t flyos_port_context_select(void);
+
+/**
+ * @brief 检查 SVC 入口并确定现场处理动作
+ * @return 0 表示启动，1 表示保存当前 PSP；其他值由分发接口处理。
+ * @note 在 Handler 模式调用，本函数及调用链不得执行浮点指令。
+ */
+uint32_t flyos_port_svc_prepare(uintptr_t sp, uint32_t exc_return);
+
+/**
+ * @brief 处理 SVC 动作并返回待恢复现场
+ * @note 在 Handler 模式调用；saved_sp 仅在保存当前 PSP 后有效。
+ */
+uintptr_t flyos_port_svc_dispatch(uintptr_t saved_sp, uint32_t action);
+#endif
 
 /*===========================================================================*/
 /* 外部变量                                                                   */
@@ -305,4 +381,5 @@ uint32_t ul_port_raise_basepri(void);
 }
 #endif
 
-#endif /* FLYOS_PORT_H */
+/* FLYOS_PORT_H */
+#endif

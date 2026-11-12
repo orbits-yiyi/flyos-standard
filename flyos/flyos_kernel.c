@@ -1,6 +1,6 @@
 /**
  * @file    flyos_kernel.c
- * @brief   FLYOS内核实现
+ * @brief FLYOS内核实现
  * @details 实现FLYOS内核的核心功能，包括任务调度、时间片轮转、
  *          优先级管理、Delta队列、系统监控等。支持抢占式调度、
  *          优先级继承、栈溢出检测、CPU使用率统计等高级特性。
@@ -27,56 +27,59 @@ extern volatile void *volatile px_current_tcb;
 
 /* 调度器状态结构 */
 static struct {
-	flyos_tcb_t         *current_task;           /* 当前运行任务 */
+	flyos_tcb_t *current_task; /* 当前运行任务 */
 
-    /* 各优先级的就绪列表 */
-	flyos_tcb_t         *ready_list[FLYOS_NUM_PRIORITY_LEVELS];
-	flyos_u32_t          ready_priorities;
+	flyos_tcb_t *ready_list[FLYOS_NUM_PRIORITY_LEVELS]; /* 各优先级的就绪列表 */
+	flyos_u32_t  ready_priorities;
 
-	flyos_tcb_t         *delta_queue_head;       /* Delta 队列头指针 */
-	flyos_tick_t         tick_count;             /* 系统tick计数器 */
+	flyos_tcb_t *delta_queue_head; /* Delta 队列头指针 */
+	flyos_tick_t tick_count;       /* 系统tick计数器 */
 
-	flyos_u32_t          lock_nesting;           /* 调度器锁嵌套计数 */
-	bool                 started;                /* 调度器启动标志 */
-} scheduler = {0};
+	flyos_u32_t lock_nesting; /* 调度器锁嵌套计数 */
+	bool        started;      /* 调度器启动标志 */
+} scheduler = { 0 };
 
 #if FLYOS_USE_TASK_WATCHDOG || FLYOS_USE_STACK_MONITOR || FLYOS_USE_CPU_USAGE
 /* 监控状态结构 */
 static struct {
 #if FLYOS_USE_TASK_WATCHDOG
-	flyos_tick_t last_watchdog_check;           /* 上次看门狗检查时间 */
+	flyos_tick_t last_watchdog_check; /* 上次看门狗检查时间 */
 #endif
 
 #if FLYOS_USE_STACK_MONITOR
-	flyos_tick_t last_stack_check;              /* 上次栈检查时间 */
+	flyos_tick_t last_stack_check; /* 上次栈检查时间 */
 #endif
 
 #if FLYOS_USE_CPU_USAGE
-	flyos_u64_t  idle_runtime;          /* idle任务运行时间 */
-	flyos_u64_t  total_runtime;         /* 总运行时间 */
-	flyos_u32_t  cpu_usage_percent;     /* CPU使用率(0-10000，表示0.00%-100.00%) */
-	flyos_u32_t  last_switch_cycles;    /* 上次切换时的周期计数 */
+	flyos_u64_t idle_runtime;       /* idle任务运行时间 */
+	flyos_u64_t total_runtime;      /* 总运行时间 */
+	flyos_u32_t cpu_usage_percent;  /* CPU使用率(0-10000，表示0.00%-100.00%) */
+	flyos_u32_t last_switch_cycles; /* 上次切换时的周期计数 */
 #endif
-} monitor_state = {0};
+} monitor_state = { 0 };
 #endif
 
-/* 空闲任务栈 */
-static flyos_u8_t idle_task_stack[FLYOS_IDLE_STACK_SIZE]    FLYOS_ALIGNED(8);
+/* 空闲任务控制块，栈由端口提供。 */
 static flyos_tcb_t idle_task_tcb;
+
+#if FLYOS_USE_HEAP
+/* 自删除任务切出前仍需保存现场，动态资源由 Idle 延后回收。 */
+static flyos_tcb_t *deleted_task_list;
+#endif
 
 /*===========================================================================*/
 /* 内核内部函数原型                                                            */
 /*===========================================================================*/
 
 /* Delta 队列相关函数 */
-static void delta_queue_deal(void (*wake_callback)(flyos_tcb_t*));
+static void delta_queue_deal(void (*wake_callback)(flyos_tcb_t *));
 static void delta_queue_wake_task(flyos_tcb_t *task);
 
 /* TCB同步和任务管理函数 */
-static void sync_current_task_to_port_layer(void);
-static flyos_tcb_t* get_current_task_from_port_layer(void);
-static bool verify_task_integrity(const flyos_tcb_t *task);
-static void idle_task_proc(void *param);
+static void         sync_current_task_to_port_layer(void);
+static flyos_tcb_t *get_current_task_from_port_layer(void);
+static bool         verify_task_integrity(const flyos_tcb_t *task);
+static void         idle_task_proc(void *param);
 
 /* 调度器函数 */
 FLYOS_INLINE flyos_u8_t find_highest_priority(void);
@@ -84,7 +87,7 @@ FLYOS_INLINE flyos_u8_t find_highest_priority(void);
 /* 监控功能函数 */
 #if FLYOS_USE_STACK_MONITOR
 static flyos_u32_t calc_stack_usage(flyos_tcb_t *task);
-static void monitor_check_stack(void);
+static void        monitor_check_stack(void);
 #endif
 
 #if FLYOS_USE_TASK_WATCHDOG
@@ -100,17 +103,17 @@ static void monitor_update_cpu_usage(void);
 /*===========================================================================*/
 
 /**
- * @brief   将任务插入Delta队列
+ * @brief 将任务插入Delta队列
  * @details 将任务以指定延迟插入Delta队列。Delta队列使用相对增量维护任务的唤醒时间排序。
  *          如果任务已在队列中，将先移除再插入。
  *
  * @param[in,out] task         要插入的任务控制块指针
  * @param[in]     delay_ticks  延迟的tick数
  *
- * @return    无
+ * @return 无
  *
- * @note      可在中断使能的任务上下文中调用
- * @note      如果task为NULL或delay_ticks为0，函数直接返回
+ * @note 可在中断使能的任务上下文中调用
+ * @note 如果task为NULL或delay_ticks为0，函数直接返回
  * @pre       调用前应确保task指针有效
  */
 void flyos_delta_queue_insert(flyos_tcb_t *task, flyos_tick_t delay_ticks)
@@ -120,8 +123,8 @@ void flyos_delta_queue_insert(flyos_tcb_t *task, flyos_tick_t delay_ticks)
 	}
 
 	/* 如果任务已在队列中，先移除 */
-	if (task->timer_delta_link.delta > 0 || task->timer_delta_link.next != NULL
-        || task->timer_delta_link.prev != NULL) {
+	if (task->timer_delta_link.delta > 0 || task->timer_delta_link.next != NULL ||
+	    task->timer_delta_link.prev != NULL) {
 		flyos_delta_queue_remove(task);
 	}
 
@@ -130,12 +133,12 @@ void flyos_delta_queue_insert(flyos_tcb_t *task, flyos_tick_t delay_ticks)
 
 	/* 找到插入位置 */
 	flyos_tcb_t **insert_location_ref = &scheduler.delta_queue_head;
-	flyos_tcb_t *prev_node = NULL;
+	flyos_tcb_t  *prev_node           = NULL;
 
 	while (*insert_location_ref != NULL &&
-        task->timer_delta_link.delta >= (*insert_location_ref)->timer_delta_link.delta) {
+	       task->timer_delta_link.delta >= (*insert_location_ref)->timer_delta_link.delta) {
 		task->timer_delta_link.delta -= (*insert_location_ref)->timer_delta_link.delta;
-		prev_node = *insert_location_ref;
+		prev_node           = *insert_location_ref;
 		insert_location_ref = &(*insert_location_ref)->timer_delta_link.next;
 	}
 
@@ -148,20 +151,20 @@ void flyos_delta_queue_insert(flyos_tcb_t *task, flyos_tick_t delay_ticks)
 	/* 插入节点 */
 	task->timer_delta_link.next = *insert_location_ref;
 	task->timer_delta_link.prev = prev_node;
-	*insert_location_ref = task;
+	*insert_location_ref        = task;
 }
 
 /**
- * @brief   从Delta队列移除任务
+ * @brief 从Delta队列移除任务
  * @details 从Delta队列移除任务并调整后续任务的delta值。
  *          如果任务不在队列中，此函数立即返回且不报错。
  *
  * @param[in,out] task  要移除的任务控制块指针
  *
- * @return    无
+ * @return 无
  *
- * @note      可在中断使能的任务上下文中调用
- * @note      如果task为NULL或不在队列中，函数直接返回
+ * @note 可在中断使能的任务上下文中调用
+ * @note 如果task为NULL或不在队列中，函数直接返回
  */
 void flyos_delta_queue_remove(flyos_tcb_t *task)
 {
@@ -190,21 +193,21 @@ void flyos_delta_queue_remove(flyos_tcb_t *task)
 	}
 
 	/* 清空节点信息 */
-	task->timer_delta_link.next = NULL;
-	task->timer_delta_link.prev = NULL;
+	task->timer_delta_link.next  = NULL;
+	task->timer_delta_link.prev  = NULL;
 	task->timer_delta_link.delta = 0;
 }
 
 /**
- * @brief   更新Delta队列，并处理到时任务
+ * @brief 更新Delta队列，并处理到时任务
  *
  * @param[in] wake_callback  唤醒到期任务的回调函数指针
  *
- * @return    无
+ * @return 无
  *
  * @warning   时间复杂度O(n)，其中n为到期任务数
  */
-static void delta_queue_deal(void (*wake_callback)(flyos_tcb_t*))
+static void delta_queue_deal(void (*wake_callback)(flyos_tcb_t *))
 {
 	if (wake_callback == NULL) {
 		return;
@@ -216,11 +219,10 @@ static void delta_queue_deal(void (*wake_callback)(flyos_tcb_t*))
 	}
 
 	/* 递减队头的 delta */
-	scheduler.delta_queue_head->timer_delta_link.delta --;
+	scheduler.delta_queue_head->timer_delta_link.delta--;
 
 	/* 处理所有 delta = 0 的任务 */
-	while (scheduler.delta_queue_head != NULL &&
-	       scheduler.delta_queue_head->timer_delta_link.delta == 0) {
+	while (scheduler.delta_queue_head != NULL && scheduler.delta_queue_head->timer_delta_link.delta == 0) {
 		flyos_tcb_t *task = scheduler.delta_queue_head;
 
 		/* 移出delta队列，并更新delta队头 */
@@ -229,9 +231,9 @@ static void delta_queue_deal(void (*wake_callback)(flyos_tcb_t*))
 			scheduler.delta_queue_head->timer_delta_link.prev = NULL;
 		}
 
-        /* 清空节点信息 */
-		task->timer_delta_link.next = NULL;
-		task->timer_delta_link.prev = NULL;
+		/* 清空节点信息 */
+		task->timer_delta_link.next  = NULL;
+		task->timer_delta_link.prev  = NULL;
 		task->timer_delta_link.delta = 0;
 
 		/* 唤醒任务 */
@@ -240,7 +242,7 @@ static void delta_queue_deal(void (*wake_callback)(flyos_tcb_t*))
 }
 
 /**
- * @brief   从Delta队列唤醒任务
+ * @brief 从Delta队列唤醒任务
  * @details 将任务从Delta队列移至就绪队列,
  *          并处理超时唤醒（IPC对象）和正常延迟唤醒两种情况。
  *
@@ -256,31 +258,31 @@ static void delta_queue_wake_task(flyos_tcb_t *task)
 	if (task->block_object != NULL) {
 		/* 任务等待IPC对象时超时唤醒 */
 		task->error_code = FLYOS_TIMEOUT;
-		task->state = FLYOS_TASK_READY;
+		task->state      = FLYOS_TASK_READY;
 
-        /* 等待IPC超时唤醒，将任务同步从等待队列中删除 */
+		/* 等待IPC超时唤醒，将任务同步从等待队列中删除 */
 #if FLYOS_USE_SEMAPHORE || FLYOS_USE_MUTEX || FLYOS_USE_QUEUE || FLYOS_USE_EVENT || FLYOS_USE_MAILBOX
-        flyos_ipc_remove_task_from_wait_list(task);
+		flyos_ipc_remove_task_from_wait_list(task);
 #endif
 	} else {
 		/* 任务delay正常唤醒 */
 		task->error_code = FLYOS_OK;
-		task->state = FLYOS_TASK_READY;
+		task->state      = FLYOS_TASK_READY;
 	}
-    task->block_reason = FLYOS_BLOCK_NONE;
+	task->block_reason = FLYOS_BLOCK_NONE;
 
 	flyos_insert_ready_list(task);
 }
 
 /*===========================================================================*/
-/* TCB 同步私有函数                                                           */
+/* 任务管理私有函数                                                          */
 /*===========================================================================*/
 
 /**
- * @brief   同步当前任务到移植层
+ * @brief 同步当前任务到移植层
  * @details 将调度器的当前任务指针同步到移植层的全局变量px_current_tcb；
  *
- * @note    从任务上下文或ISR调用
+ * @note 从任务上下文或ISR调用
  */
 static void sync_current_task_to_port_layer(void)
 {
@@ -288,20 +290,37 @@ static void sync_current_task_to_port_layer(void)
 }
 
 /**
- * @brief   从移植层获取当前任务
+ * @brief 从移植层获取当前任务
  * @details 从移植层的全局变量px_current_tcb中获取当前任务指针；
  *
- * @return  指向当前任务控制块的指针
+ * @return 指向当前任务控制块的指针
  *
- * @note    从任务上下文或ISR调用
+ * @note 从任务上下文或ISR调用
  */
-static flyos_tcb_t* get_current_task_from_port_layer(void)
+static flyos_tcb_t *get_current_task_from_port_layer(void)
 {
-	return (flyos_tcb_t*)px_current_tcb;
+	return (flyos_tcb_t *)px_current_tcb;
 }
 
+#if FLYOS_USE_HEAP
 /**
- * @brief   验证任务控制块完整性
+ * @brief 释放任务的动态资源
+ *
+ * @details 仅在任务已切出后调用，静态栈和静态控制块不释放。
+ */
+static void task_free_resources(flyos_tcb_t *task)
+{
+	if (task->flags & FLYOS_TASK_FLAG_STACK_DYNAMIC) {
+		flyos_mem_free(task->stack_base);
+	}
+	if (!(task->flags & FLYOS_TASK_FLAG_TCB_STATIC)) {
+		flyos_mem_free(task);
+	}
+}
+#endif
+
+/**
+ * @brief 验证任务控制块完整性
  * @details 对任务控制块进行完整性检查，包括：
  *          - 栈边界检查
  *          - 栈指针有效性
@@ -313,7 +332,7 @@ static flyos_tcb_t* get_current_task_from_port_layer(void)
  * @retval true   任务有效
  * @retval false  任务无效，栈溢出或参数错误
  *
- * @note    从任务上下文调用
+ * @note 从任务上下文调用
  */
 static bool verify_task_integrity(const flyos_tcb_t *task)
 {
@@ -335,7 +354,7 @@ static bool verify_task_integrity(const flyos_tcb_t *task)
 		return false;
 	}
 
-	if (task->stack_pointer >= (void*)((uint8_t*)task->stack_base + task->stack_size)) {
+	if (task->stack_pointer >= (void *)((uint8_t *)task->stack_base + task->stack_size)) {
 		return false;
 	}
 
@@ -346,15 +365,17 @@ static bool verify_task_integrity(const flyos_tcb_t *task)
 
 #if FLYOS_USE_STACK_CHECK
 	/* 分别检查栈顶和栈底保护魔数 */
-	flyos_u32_t *stack_bottom = (flyos_u32_t*)task->stack_base;
-	flyos_u32_t *stack_top = (flyos_u32_t*)((uint8_t*)task->stack_base + task->stack_size - sizeof(flyos_u32_t));
+	flyos_u32_t *stack_bottom = (flyos_u32_t *)task->stack_base;
+	flyos_u32_t *stack_top    = (flyos_u32_t *)((uint8_t *)task->stack_base + task->stack_size - sizeof(flyos_u32_t));
 
 	if (*stack_bottom != FLYOS_TASK_STACK_MAGIC_BOTTOM) {
-		return false;  /* 底部溢出 */
+		/* 底部溢出 */
+		return false;
 	}
 
 	if (*stack_top != FLYOS_TASK_STACK_MAGIC_TOP) {
-		return false;  /* 顶部溢出 */
+		/* 顶部溢出 */
+		return false;
 	}
 #endif
 
@@ -366,18 +387,30 @@ static bool verify_task_integrity(const flyos_tcb_t *task)
 /*===========================================================================*/
 
 /**
- * @brief   空闲任务入口点
+ * @brief 空闲任务入口点
  *
  * @param[in] param  未使用的参数
  *
- * @note    在最低优先级(FLYOS_IDLE_PRIORITY)的任务上下文中运行
- * @note    此函数永不返回
+ * @note 在最低优先级(FLYOS_IDLE_PRIORITY)的任务上下文中运行
+ * @note 此函数永不返回
  */
 static void idle_task_proc(void *param)
 {
 	FLYOS_UNUSED(param);
 
 	while (1) {
+#if FLYOS_USE_HEAP
+		flyos_base_t level = flyos_enter_critical();
+		flyos_tcb_t *task  = deleted_task_list;
+		if (task != NULL) {
+			deleted_task_list = task->rdy_wait_link.next;
+		}
+		flyos_exit_critical(level);
+		if (task != NULL) {
+			task_free_resources(task);
+			continue;
+		}
+#endif
 		/* 调用空闲任务钩子函数 */
 		flyos_idle_hook();
 	}
@@ -388,18 +421,18 @@ static void idle_task_proc(void *param)
 /*===========================================================================*/
 
 /**
- * @brief   查找最高优先级就绪任务
+ * @brief 查找最高优先级就绪任务
  * @details 使用计数尾随零（CTZ）指令从就绪优先级位图中快速查找
  *          具有就绪任务的最高优先级级别
  *
- * @return  最高优先级就绪任务的优先级级别，无就绪任务时返回FLYOS_IDLE_PRIORITY
+ * @return 最高优先级就绪任务的优先级级别，无就绪任务时返回FLYOS_IDLE_PRIORITY
  *
- * @note    从任务上下文或ISR调用
+ * @note 从任务上下文或ISR调用
  */
 FLYOS_INLINE flyos_u8_t find_highest_priority(void)
 {
-    /* 无就绪任务时返回空闲优先级 */
-    if (scheduler.ready_priorities == 0) {
+	/* 无就绪任务时返回空闲优先级 */
+	if (scheduler.ready_priorities == 0) {
 		return FLYOS_IDLE_PRIORITY;
 	}
 
@@ -432,8 +465,8 @@ void flyos_insert_ready_list(flyos_tcb_t *task)
 	/* 将任务插入到指定优先级的任务循环链表尾部 */
 	if (scheduler.ready_list[priority] == NULL) {
 		scheduler.ready_list[priority] = task;
-		task->rdy_wait_link.next = task;
-		task->rdy_wait_link.prev = task;
+		task->rdy_wait_link.next       = task;
+		task->rdy_wait_link.prev       = task;
 	} else {
 		flyos_tcb_t *head = scheduler.ready_list[priority];
 		flyos_tcb_t *tail = head->rdy_wait_link.prev;
@@ -456,15 +489,15 @@ void flyos_remove_ready_list(flyos_tcb_t *task)
 		return;
 	}
 
-    /* 验证任务是否已在就绪列表中 */
-	if (task->rdy_wait_link.next == NULL && task->rdy_wait_link.prev == NULL
-        && scheduler.ready_list[task->priority] != task) {
+	/* 验证任务是否已在就绪列表中 */
+	if (task->rdy_wait_link.next == NULL && task->rdy_wait_link.prev == NULL &&
+	    scheduler.ready_list[task->priority] != task) {
 		return;
 	}
 
 	flyos_u8_t priority = task->priority;
 
-    /* 从就绪列表中移除任务 */
+	/* 从就绪列表中移除任务 */
 	if (task->rdy_wait_link.next == task) {
 		scheduler.ready_list[priority] = NULL;
 		scheduler.ready_priorities &= ~(1UL << priority);
@@ -499,19 +532,22 @@ flyos_err_t flyos_kernel_init(void)
 
 	/* 初始化堆内存管理器 */
 #if FLYOS_USE_HEAP
+	deleted_task_list = NULL;
 	flyos_mem_init();
 #endif
 
 	/* 创建空闲任务 */
-	flyos_task_config_t idle_config = {
-		.name = "IDLE",
-		.proc = idle_task_proc,
-		.param = NULL,
-		.stack_buffer = idle_task_stack,
-		.stack_size = FLYOS_IDLE_STACK_SIZE,
-		.priority = FLYOS_IDLE_PRIORITY,
-		.time_slice = FLYOS_TIME_SLICE_TICKS
-	};
+	void *idle_stack = flyos_port_get_idle_stack();
+	if (idle_stack == NULL) {
+		return FLYOS_ERROR;
+	}
+	flyos_task_config_t idle_config = { .name         = "IDLE",
+		                                .proc         = idle_task_proc,
+		                                .param        = NULL,
+		                                .stack_buffer = idle_stack,
+		                                .stack_size   = FLYOS_IDLE_STACK_SIZE,
+		                                .priority     = FLYOS_IDLE_PRIORITY,
+		                                .time_slice   = FLYOS_TIME_SLICE_TICKS };
 
 	flyos_tcb_t *idle_task = flyos_task_create(&idle_task_tcb, &idle_config);
 	if (idle_task == NULL || !verify_task_integrity(idle_task)) {
@@ -527,8 +563,8 @@ flyos_err_t flyos_kernel_init(void)
 flyos_err_t flyos_kernel_start(void)
 {
 	/* 选择第一个执行的任务 */
-	flyos_u8_t highest_priority = find_highest_priority();
-	flyos_tcb_t *first_task = scheduler.ready_list[highest_priority];
+	flyos_u8_t   highest_priority = find_highest_priority();
+	flyos_tcb_t *first_task       = scheduler.ready_list[highest_priority];
 
 	if (first_task == NULL || !verify_task_integrity(first_task)) {
 		FLYOS_ASSERT(0);
@@ -536,7 +572,7 @@ flyos_err_t flyos_kernel_start(void)
 	}
 
 	/* 设置当前任务 */
-	scheduler.current_task = first_task;
+	scheduler.current_task        = first_task;
 	scheduler.current_task->state = FLYOS_TASK_READY;
 
 	/* 同步到移植层 */
@@ -581,16 +617,13 @@ flyos_u32_t flyos_kernel_get_version(void)
 /**
  * @brief 创建新任务
  */
-flyos_tcb_t* flyos_task_create(
-	flyos_tcb_t *tcb_buffer,
-	const flyos_task_config_t *config)
+flyos_tcb_t *flyos_task_create(flyos_tcb_t *tcb_buffer, const flyos_task_config_t *config)
 {
 	flyos_tcb_t *task;
-	flyos_u8_t flags = 0;
-	void *stack_buffer = NULL;
+	flyos_u8_t   flags        = 0;
+	void        *stack_buffer = NULL;
 
-	if (config == NULL || config->proc == NULL ||
-        config->priority > FLYOS_IDLE_PRIORITY) {
+	if (config == NULL || config->proc == NULL || config->priority > FLYOS_IDLE_PRIORITY) {
 		return NULL;
 	}
 
@@ -645,11 +678,11 @@ flyos_tcb_t* flyos_task_create(
 	strncpy(task->name, config->name, FLYOS_MAX_TASK_NAME - 1);
 	task->name[FLYOS_MAX_TASK_NAME - 1] = '\0';
 
-	task->priority = config->priority;
-	task->base_priority = config->priority;
-	task->state = FLYOS_TASK_INIT;
-	task->flags = flags;
-	task->time_slice = config->time_slice ? config->time_slice : FLYOS_TIME_SLICE_TICKS;
+	task->priority             = config->priority;
+	task->base_priority        = config->priority;
+	task->state                = FLYOS_TASK_INIT;
+	task->flags                = flags;
+	task->time_slice           = config->time_slice ? config->time_slice : FLYOS_TIME_SLICE_TICKS;
 	task->remaining_time_slice = task->time_slice;
 
 	/* 设置栈字段 */
@@ -660,19 +693,14 @@ flyos_tcb_t* flyos_task_create(
 #if FLYOS_USE_STACK_CHECK
 	/* 填充整个栈空间为魔数，用于栈使用率监控 */
 	flyos_u32_t *stack_fill_ptr = (flyos_u32_t *)stack_buffer;
-	flyos_u32_t stack_words = config->stack_size / sizeof(flyos_u32_t);
+	flyos_u32_t  stack_words    = config->stack_size / sizeof(flyos_u32_t);
 	for (flyos_u32_t i = 0; i < stack_words; i++) {
 		stack_fill_ptr[i] = FLYOS_TASK_STACK_MAGIC_BOTTOM;
 	}
 #endif
 
 	/* 初始化栈 */
-	task->stack_pointer = flyos_port_init_stack(
-		stack_buffer,
-		config->stack_size,
-		config->proc,
-		config->param
-	);
+	task->stack_pointer = flyos_port_init_stack(stack_buffer, config->stack_size, config->proc, config->param);
 
 	/* 验证任务完整性 */
 	if (!verify_task_integrity(task)) {
@@ -710,38 +738,70 @@ flyos_err_t flyos_task_delete(flyos_tcb_t *task)
 	if (task == NULL) {
 		task = scheduler.current_task;
 	}
+	if (task == NULL || task == &idle_task_tcb) {
+		return FLYOS_INVALID;
+	}
 
-	flyos_base_t level = flyos_enter_critical();
+	flyos_base_t level          = flyos_enter_critical();
+	bool         delete_current = task == scheduler.current_task;
+	if (task->state == FLYOS_TASK_CLOSE) {
+		flyos_exit_critical(level);
+		return FLYOS_INVALID;
+	}
+	if (delete_current && scheduler.lock_nesting != 0) {
+		flyos_exit_critical(level);
+		return FLYOS_BUSY;
+	}
+#if FLYOS_USE_MUTEX
+	if (task->owned_mutexes != NULL) {
+		flyos_exit_critical(level);
+		return FLYOS_BUSY;
+	}
+#endif
 
 	/* 从列表中移除 */
 	if (task->state == FLYOS_TASK_READY) {
 		flyos_remove_ready_list(task);
 	}
 
+#if FLYOS_USE_SEMAPHORE || FLYOS_USE_MUTEX || FLYOS_USE_QUEUE || FLYOS_USE_EVENT || FLYOS_USE_MAILBOX
+	if (task->block_reason == FLYOS_BLOCK_IPC) {
+		flyos_ipc_remove_task_from_wait_list(task);
+	}
+#endif
+
 	/* 从 Delta 队列移除 */
 	flyos_delta_queue_remove(task);
 
-	task->state = FLYOS_TASK_CLOSE;
+	task->state        = FLYOS_TASK_CLOSE;
+	task->block_reason = FLYOS_BLOCK_NONE;
+	task->block_object = NULL;
+
+#if FLYOS_USE_HEAP
+	/* 此时不能释放当前 PSP 或 PendSV 即将访问的 TCB。 */
+	if (delete_current) {
+		if ((task->flags & FLYOS_TASK_FLAG_STACK_DYNAMIC) || !(task->flags & FLYOS_TASK_FLAG_TCB_STATIC)) {
+			task->rdy_wait_link.next = deleted_task_list;
+			deleted_task_list        = task;
+		}
+	}
+#endif
 
 	flyos_exit_critical(level);
 
 	/* 释放资源 */
 #if FLYOS_USE_HEAP
-	/* 释放动态分配的栈 */
-	if (task->flags & FLYOS_TASK_FLAG_STACK_DYNAMIC) {
-		flyos_mem_free(task->stack_base);
-	}
-	/* 释放动态分配的TCB */
-	if (!(task->flags & FLYOS_TASK_FLAG_TCB_STATIC)) {
-		flyos_mem_free(task);
+	if (!delete_current) {
+		task_free_resources(task);
 	}
 #endif
 
-	/* 判断是否为任务自身操作删除 */
-	if (task == scheduler.current_task) {
-		flyos_scheduler();
-        /* 防止任务被删除后继续执行，访问已释放资源 */
-		while (1);
+	/* 删除等待者可能降低当前任务的继承优先级，也需要重新调度。 */
+	flyos_scheduler();
+	if (delete_current) {
+		/* 防止任务被删除后继续执行，访问已释放资源 */
+		while (1) {
+		}
 	}
 
 	return FLYOS_OK;
@@ -758,16 +818,16 @@ flyos_err_t flyos_task_suspend(flyos_tcb_t *task)
 
 	flyos_base_t level = flyos_enter_critical();
 
-    /* 若任务已就绪，则将其从就绪列表中移除并标记为阻塞状态 */
+	/* 若任务已就绪，则将其从就绪列表中移除并标记为阻塞状态 */
 	if (task->state == FLYOS_TASK_READY) {
 		flyos_remove_ready_list(task);
-		task->state = FLYOS_TASK_BLOCK;
+		task->state        = FLYOS_TASK_BLOCK;
 		task->block_reason = FLYOS_BLOCK_SUSPEND;
 	}
 
 	flyos_exit_critical(level);
 
-    /* 若挂起的是当前任务，则进行任务切换 */
+	/* 若挂起的是当前任务，则进行任务切换 */
 	if (task == scheduler.current_task) {
 		flyos_scheduler();
 	}
@@ -780,8 +840,7 @@ flyos_err_t flyos_task_suspend(flyos_tcb_t *task)
  */
 flyos_err_t flyos_task_resume(flyos_tcb_t *task)
 {
-	if (task == NULL || task->state != FLYOS_TASK_BLOCK ||
-        task->block_reason != FLYOS_BLOCK_SUSPEND) {
+	if (task == NULL || task->state != FLYOS_TASK_BLOCK || task->block_reason != FLYOS_BLOCK_SUSPEND) {
 		return FLYOS_INVALID;
 	}
 
@@ -789,15 +848,15 @@ flyos_err_t flyos_task_resume(flyos_tcb_t *task)
 
 	task->block_reason = FLYOS_BLOCK_NONE;
 
-    /* 恢复任务后，插入就绪列表 */
+	/* 恢复任务后，插入就绪列表 */
 	flyos_insert_ready_list(task);
 
 	flyos_exit_critical(level);
 
-    /* 只在必要时进行任务切换 */
-    if (scheduler.started && task->priority < scheduler.current_task->priority) {
-        flyos_scheduler();
-    }
+	/* 只在必要时进行任务切换 */
+	if (scheduler.started && task->priority < scheduler.current_task->priority) {
+		flyos_scheduler();
+	}
 
 	return FLYOS_OK;
 }
@@ -807,22 +866,33 @@ flyos_err_t flyos_task_resume(flyos_tcb_t *task)
  */
 flyos_err_t flyos_task_set_priority(flyos_tcb_t *task, flyos_u8_t priority)
 {
+	if (task == NULL) {
+		task = scheduler.current_task;
+	}
 	if (task == NULL || priority >= FLYOS_IDLE_PRIORITY) {
 		return FLYOS_INVALID;
 	}
 
 	flyos_base_t level = flyos_enter_critical();
 
-    /* 若任务已就绪，则将其从就绪列表中移除并重新插入 */
+	if (task->state == FLYOS_TASK_CLOSE) {
+		flyos_exit_critical(level);
+		return FLYOS_INVALID;
+	}
+#if FLYOS_USE_SEMAPHORE || FLYOS_USE_MUTEX || FLYOS_USE_QUEUE || FLYOS_USE_EVENT || FLYOS_USE_MAILBOX
+	flyos_ipc_set_task_priority(task, priority);
+#else
+	/* 若任务已就绪，则将其从就绪列表中移除并重新插入 */
 	if (task->state == FLYOS_TASK_READY) {
 		flyos_remove_ready_list(task);
-		task->priority = priority;
+		task->priority      = priority;
 		task->base_priority = priority;
 		flyos_insert_ready_list(task);
 	} else {
-		task->priority = priority;
+		task->priority      = priority;
 		task->base_priority = priority;
 	}
+#endif
 
 	flyos_exit_critical(level);
 
@@ -839,10 +909,10 @@ static void block_current_task(flyos_tick_t ticks)
 {
 	flyos_tcb_t *task = scheduler.current_task;
 	flyos_remove_ready_list(task);
-	task->state = FLYOS_TASK_BLOCK;
+	task->state        = FLYOS_TASK_BLOCK;
 	task->block_reason = FLYOS_BLOCK_DELAY;
 	task->block_object = NULL;
-	task->error_code = FLYOS_OK;
+	task->error_code   = FLYOS_OK;
 	flyos_delta_queue_insert(task, ticks);
 }
 
@@ -857,13 +927,13 @@ flyos_err_t flyos_task_delay(flyos_tick_t ticks)
 
 	flyos_base_t level = flyos_enter_critical();
 
-    /* 主动阻塞当前任务，将当前任务从就绪列表中移除 */
+	/* 主动阻塞当前任务，将当前任务从就绪列表中移除 */
 	flyos_tcb_t *task = scheduler.current_task;
 	block_current_task(ticks);
 
 	flyos_exit_critical(level);
 
-    /* 立即进行任务切换 */
+	/* 立即进行任务切换 */
 	flyos_scheduler();
 
 	return task->error_code;
@@ -886,9 +956,9 @@ flyos_err_t flyos_task_delay_until(flyos_tick_t *previous_wake_time, flyos_tick_
 	}
 
 	flyos_tick_t previous = *previous_wake_time;
-	flyos_tick_t current = scheduler.tick_count;
-	flyos_tick_t target = previous + increment;
-	bool is_future;
+	flyos_tick_t current  = scheduler.tick_count;
+	flyos_tick_t target   = previous + increment;
+	bool         is_future;
 	/* 以此前释放点识别回绕；该释放点距当前必须不足一个完整tick周期。 */
 	if (current < previous) {
 		is_future = target < previous && target > current;
@@ -896,7 +966,7 @@ flyos_err_t flyos_task_delay_until(flyos_tick_t *previous_wake_time, flyos_tick_
 		is_future = target < previous || target > current;
 	}
 	*previous_wake_time = target;
-	flyos_tcb_t *task = scheduler.current_task;
+	flyos_tcb_t *task   = scheduler.current_task;
 	block_current_task(is_future ? target - current : 1U);
 	flyos_exit_critical(level);
 	flyos_scheduler();
@@ -930,7 +1000,7 @@ flyos_err_t flyos_task_sleep_until(flyos_tick_t deadline)
 /**
  * @brief 获取当前运行任务
  */
-flyos_tcb_t* flyos_task_get_current(void)
+flyos_tcb_t *flyos_task_get_current(void)
 {
 	return scheduler.current_task;
 }
@@ -950,7 +1020,7 @@ flyos_err_t flyos_task_yield(void)
 
 	flyos_exit_critical(level);
 
-    /* 执行任务切换 */
+	/* 执行任务切换 */
 	flyos_scheduler();
 
 	return FLYOS_OK;
@@ -959,7 +1029,7 @@ flyos_err_t flyos_task_yield(void)
 /**
  * @brief 获取任务名称
  */
-const char* flyos_task_get_name(flyos_tcb_t *task)
+const char *flyos_task_get_name(flyos_tcb_t *task)
 {
 	if (task == NULL) {
 		task = scheduler.current_task;
@@ -993,8 +1063,8 @@ void flyos_scheduler(void)
 
 	flyos_base_t level = flyos_enter_critical();
 
-	flyos_u8_t highest_priority = find_highest_priority();
-	flyos_tcb_t *next_task = scheduler.ready_list[highest_priority];
+	flyos_u8_t   highest_priority = find_highest_priority();
+	flyos_tcb_t *next_task        = scheduler.ready_list[highest_priority];
 
 	if (next_task != scheduler.current_task) {
 		/* 触发上下文切换 */
@@ -1010,7 +1080,7 @@ void flyos_scheduler(void)
 void flyos_scheduler_lock(void)
 {
 	flyos_base_t level = flyos_enter_critical();
-	scheduler.lock_nesting ++;
+	scheduler.lock_nesting++;
 	flyos_exit_critical(level);
 }
 
@@ -1019,23 +1089,23 @@ void flyos_scheduler_lock(void)
  */
 void flyos_scheduler_unlock(void)
 {
-    flyos_base_t level = flyos_enter_critical();
+	flyos_base_t level = flyos_enter_critical();
 
-    if (scheduler.lock_nesting > 0) {
-        scheduler.lock_nesting --;
-    }
+	if (scheduler.lock_nesting > 0) {
+		scheduler.lock_nesting--;
+	}
 
-    /* 临界区保护整个检查和调度过程 */
-    if (scheduler.lock_nesting == 0 && scheduler.started) {
-        flyos_u8_t highest_priority = find_highest_priority();
-        flyos_tcb_t *next_task = scheduler.ready_list[highest_priority];
+	/* 临界区保护整个检查和调度过程 */
+	if (scheduler.lock_nesting == 0 && scheduler.started) {
+		flyos_u8_t   highest_priority = find_highest_priority();
+		flyos_tcb_t *next_task        = scheduler.ready_list[highest_priority];
 
-        if (next_task != scheduler.current_task) {
-            flyos_port_yield();
-        }
-    }
+		if (next_task != scheduler.current_task) {
+			flyos_port_yield();
+		}
+	}
 
-    flyos_exit_critical(level);
+	flyos_exit_critical(level);
 }
 
 /**
@@ -1053,15 +1123,15 @@ flyos_u32_t flyos_scheduler_get_state(void)
 #if FLYOS_USE_STACK_MONITOR
 
 /**
- * @brief   计算任务栈使用量
+ * @brief 计算任务栈使用量
  * @details 从栈底扫描以找到第一个非魔数值，计算已使用的栈空间。
  *          如果启用FLYOS_USE_TASK_STAT，更新任务的最大栈使用统计。
  *
  * @param[in] task  要检查的任务控制块指针
  *
- * @return  栈上已使用的字节数
+ * @return 栈上已使用的字节数
  *
- * @note    从监控函数调用
+ * @note 从监控函数调用
  */
 static flyos_u32_t calc_stack_usage(flyos_tcb_t *task)
 {
@@ -1070,9 +1140,9 @@ static flyos_u32_t calc_stack_usage(flyos_tcb_t *task)
 	}
 
 	/* 从栈底向上扫描，找到第一个非填充值 */
-	flyos_u32_t *stack_ptr = (flyos_u32_t *)task->stack_base;
-	flyos_u32_t stack_words = task->stack_size / sizeof(flyos_u32_t);
-	flyos_u32_t used_words = 0;
+	flyos_u32_t *stack_ptr   = (flyos_u32_t *)task->stack_base;
+	flyos_u32_t  stack_words = task->stack_size / sizeof(flyos_u32_t);
+	flyos_u32_t  used_words  = 0;
 
 	/* 跳过底部magic word进行计算 */
 	for (flyos_u32_t i = 1; i < stack_words; i++) {
@@ -1095,24 +1165,24 @@ static flyos_u32_t calc_stack_usage(flyos_tcb_t *task)
 }
 
 /**
- * @brief   检查所有任务的栈使用量
+ * @brief 检查所有任务的栈使用量
  * @details 遍历所有就绪任务并检查其栈使用量是否超过警告阈值。
  *          如果超过阈值，调用flyos_stack_overflow_hook()钩子函数。
  *
- * @note    从SysTick处理程序定期调用
+ * @note 从SysTick处理程序定期调用
  */
 static void monitor_check_stack(void)
 {
 	/* 遍历所有就绪任务，检查栈使用率 */
-	for (flyos_u8_t prio = 0; prio <= FLYOS_IDLE_PRIORITY; prio ++) {
+	for (flyos_u8_t prio = 0; prio <= FLYOS_IDLE_PRIORITY; prio++) {
 		flyos_tcb_t *task = scheduler.ready_list[prio];
 		if (task != NULL) {
 			do {
-				flyos_u32_t usage = calc_stack_usage(task);
+				flyos_u32_t usage     = calc_stack_usage(task);
 				flyos_u32_t threshold = (task->stack_size * FLYOS_STACK_WARNING_THRESHOLD) / 100;
 
 				if (usage > threshold) {
-                    /* 触发栈溢出钩子 */
+					/* 触发栈溢出钩子 */
 					flyos_stack_overflow_hook(task);
 				}
 
@@ -1127,10 +1197,10 @@ static void monitor_check_stack(void)
 #if FLYOS_USE_TASK_WATCHDOG
 
 /**
- * @brief   检查任务看门狗超时
+ * @brief 检查任务看门狗超时
  * @details 检查关键任务是否阻塞时间过长。
  *
- * @note    从SysTick处理程序定期调用
+ * @note 从SysTick处理程序定期调用
  * @todo    实现看门狗检查功能
  */
 static void monitor_check_watchdog(void)
@@ -1143,10 +1213,10 @@ static void monitor_check_watchdog(void)
 #if FLYOS_USE_CPU_USAGE
 
 /**
- * @brief   更新CPU使用率统计
+ * @brief 更新CPU使用率统计
  * @details 基于空闲任务运行时间计算CPU使用率百分比，每秒调用一次。
  *
- * @note    从SysTick处理程序调用
+ * @note 从SysTick处理程序调用
  * @todo    实现CPU占用率统计功能
  */
 static void monitor_update_cpu_usage(void)
@@ -1175,7 +1245,7 @@ void flyos_systick_handler(void)
 {
 	flyos_base_t level = flyos_enter_critical();
 
-	scheduler.tick_count ++;
+	scheduler.tick_count++;
 #if FLYOS_USE_TASK_WATCHDOG || FLYOS_USE_STACK_MONITOR || FLYOS_USE_CPU_USAGE
 	flyos_tick_t current_tick = scheduler.tick_count;
 #endif
@@ -1186,17 +1256,17 @@ void flyos_systick_handler(void)
 #if FLYOS_USE_TIME_SLICING
 	/* 处理当前任务的时间片 */
 	flyos_tcb_t *curr = scheduler.current_task;
-	if (curr == NULL) {
-        goto timeslice_end;
+	if (curr == NULL || curr->state != FLYOS_TASK_READY) {
+		goto timeslice_end;
 	}
 	if (curr->remaining_time_slice == 0) {
-        goto timeslice_end;
+		goto timeslice_end;
 	}
 
 	/* 递减时间片 */
-	curr->remaining_time_slice --;
+	curr->remaining_time_slice--;
 	if (curr->remaining_time_slice > 0) {
-        goto timeslice_end;
+		goto timeslice_end;
 	}
 
 	/* 时间片耗尽，重置当前任务时间片，并调整当前任务所在优先级队列的链表头 */
@@ -1253,17 +1323,18 @@ void flyos_context_switch(void)
 	}
 
 	/* 选择下一个任务 */
-	flyos_u8_t highest_priority = find_highest_priority();
-	flyos_tcb_t *next_task = scheduler.ready_list[highest_priority];
+	flyos_u8_t   highest_priority = find_highest_priority();
+	flyos_tcb_t *next_task        = scheduler.ready_list[highest_priority];
 
 	if (next_task == NULL || !verify_task_integrity(next_task)) {
 		FLYOS_ASSERT(0);
 		flyos_port_disable_interrupts();
-		while (1);
+		while (1) {
+		}
 	}
 
 	/* 任务更新 */
-	scheduler.current_task = next_task;
+	scheduler.current_task        = next_task;
 	scheduler.current_task->state = FLYOS_TASK_READY;
 
 	/* 同步到移植层 */
@@ -1276,12 +1347,11 @@ void flyos_context_switch(void)
 
 	/* 检查栈溢出 */
 #if FLYOS_USE_STACK_CHECK
-	flyos_u32_t *stack_bottom = (flyos_u32_t*)scheduler.current_task->stack_base;
-	flyos_u32_t *stack_top = (flyos_u32_t*)((uint8_t*)scheduler.current_task->stack_base +
-								   scheduler.current_task->stack_size - sizeof (flyos_u32_t));
+	flyos_u32_t *stack_bottom = (flyos_u32_t *)scheduler.current_task->stack_base;
+	flyos_u32_t *stack_top    = (flyos_u32_t *)((uint8_t *)scheduler.current_task->stack_base +
+                                             scheduler.current_task->stack_size - sizeof(flyos_u32_t));
 
-	if (*stack_bottom != FLYOS_TASK_STACK_MAGIC_BOTTOM ||
-		*stack_top != FLYOS_TASK_STACK_MAGIC_TOP) {
+	if (*stack_bottom != FLYOS_TASK_STACK_MAGIC_BOTTOM || *stack_top != FLYOS_TASK_STACK_MAGIC_TOP) {
 		flyos_stack_overflow_hook(scheduler.current_task);
 	}
 #endif
@@ -1314,7 +1384,8 @@ FLYOS_WEAK void flyos_tick_hook(void)
 FLYOS_WEAK void flyos_stack_overflow_hook(flyos_tcb_t *task)
 {
 	FLYOS_UNUSED(task);
-	while (1);
+	while (1) {
+	}
 }
 
 /**
@@ -1325,7 +1396,8 @@ FLYOS_WEAK void flyos_assert_failed(const char *file, int line)
 	FLYOS_UNUSED(file);
 	FLYOS_UNUSED(line);
 	flyos_port_disable_interrupts();
-	while (1);
+	while (1) {
+	}
 }
 
 /*===========================================================================*/

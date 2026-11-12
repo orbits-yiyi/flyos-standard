@@ -22,20 +22,20 @@
  * @brief 内存块头部
  */
 typedef struct mem_block {
-	struct mem_block     *next;       /**< 链表中的下一个块 */
-	struct mem_block     *prev;       /**< 链表中的上一个块 */
-	flyos_u32_t           size;       /**< 块大小（包含头部） */
-	flyos_u32_t           used;       /**< 1表示已使用，0表示空闲 */
+	struct mem_block *next; /* 链表中的下一个块 */
+	struct mem_block *prev; /* 链表中的上一个块 */
+	flyos_u32_t       size; /* 块大小（包含头部） */
+	flyos_u32_t       used; /* 1表示已使用，0表示空闲 */
 
 #if FLYOS_USE_MEM_CHECK
-	flyos_u32_t           magic;      /**< 用于损坏检查的魔术数字 */
+	flyos_u32_t magic; /* 用于损坏检查的魔术数字 */
 #endif
 
 } mem_block_t;
 
-#define MEM_BLOCK_HEADER_SIZE   sizeof (mem_block_t)
-#define MEM_BLOCK_MIN_SIZE      32
-#define MEM_BLOCK_MAGIC         0xABCDEF00
+#define MEM_BLOCK_HEADER_SIZE ((sizeof(mem_block_t) + FLYOS_MEM_ALIGNMENT - 1) & ~(size_t)(FLYOS_MEM_ALIGNMENT - 1))
+#define MEM_BLOCK_MIN_SIZE    32
+#define MEM_BLOCK_MAGIC       0xABCDEF00
 
 /*===========================================================================*/
 /* 私有变量                                                                   */
@@ -61,7 +61,7 @@ static mem_block_t *free_list = NULL;
 /**
  * @brief 内存统计信息
  */
-static flyos_mem_stats_t mem_stats = {0};
+static flyos_mem_stats_t mem_stats = { 0 };
 
 #endif
 
@@ -70,7 +70,7 @@ static flyos_mem_stats_t mem_stats = {0};
 /*===========================================================================*/
 
 /**
- * @brief   将大小对齐到内存对齐要求
+ * @brief 将大小对齐到内存对齐要求
  * @details 使用位运算将给定大小向上对齐到FLYOS_MEM_ALIGNMENT边界。
  *          对齐后的大小保证是FLYOS_MEM_ALIGNMENT的整数倍。
  *
@@ -87,7 +87,7 @@ FLYOS_INLINE flyos_u32_t align_size(flyos_u32_t size)
 }
 
 /**
- * @brief   合并相邻的空闲块
+ * @brief 合并相邻的空闲块
  * @details 检查指定块的前后相邻块，如果相邻块为空闲状态，则将它们合并为一个
  *          更大的空闲块。这是立即合并策略的实现，用于减少内存碎片。
  *          合并操作会更新双向链表结构和块大小信息。
@@ -99,7 +99,7 @@ FLYOS_INLINE flyos_u32_t align_size(flyos_u32_t size)
  */
 static void merge_free_blocks(mem_block_t *block)
 {
-	/** 与下一个块合并 */
+	/* 与下一个块合并 */
 	if (block->next != NULL && !block->next->used) {
 		block->size += block->next->size;
 		block->next = block->next->next;
@@ -108,11 +108,11 @@ static void merge_free_blocks(mem_block_t *block)
 		}
 
 #if FLYOS_USE_MEM_STATS
-		mem_stats.fragment_count --;
+		mem_stats.fragment_count--;
 #endif
 	}
 
-	/** 与上一个块合并 */
+	/* 与上一个块合并 */
 	if (block->prev != NULL && !block->prev->used) {
 		block->prev->size += block->size;
 		block->prev->next = block->next;
@@ -127,7 +127,7 @@ static void merge_free_blocks(mem_block_t *block)
 }
 
 /**
- * @brief   分割内存块
+ * @brief 分割内存块
  * @details 如果内存块足够大，将其分割为两个块：第一个块大小为size，
  *          剩余部分成为新的空闲块。只有当剩余空间大于等于
  *          (MEM_BLOCK_HEADER_SIZE + MEM_BLOCK_MIN_SIZE)时才会执行分割。
@@ -141,12 +141,12 @@ static void merge_free_blocks(mem_block_t *block)
  * @note Context: 必须在临界区内调用
  * @note Time complexity: O(1)
  */
-static mem_block_t* split_block(mem_block_t *block, flyos_u32_t size)
+static mem_block_t *split_block(mem_block_t *block, flyos_u32_t size)
 {
 	flyos_u32_t remaining_size = block->size - size;
 
 	if (remaining_size >= MEM_BLOCK_HEADER_SIZE + MEM_BLOCK_MIN_SIZE) {
-		/** 创建新块 */
+		/* 创建新块 */
 		mem_block_t *new_block = (mem_block_t *)((flyos_u8_t *)block + size);
 
 		new_block->size = remaining_size;
@@ -174,7 +174,7 @@ static mem_block_t* split_block(mem_block_t *block, flyos_u32_t size)
 }
 
 /**
- * @brief   查找首次适配块（First-fit算法，静态函数）
+ * @brief 查找首次适配块（First-fit算法，静态函数）
  * @details 从堆起始位置开始遍历内存块链表，返回第一个满足大小要求的空闲块。
  *          这是First-fit分配策略的实现，平均时间复杂度为O(n)。
  *
@@ -185,13 +185,14 @@ static mem_block_t* split_block(mem_block_t *block, flyos_u32_t size)
  * @note Context: 必须在临界区内调用
  * @note Time complexity: O(n)，n为内存块数量
  */
-static mem_block_t* find_first_fit(flyos_u32_t size)
+static mem_block_t *find_first_fit(flyos_u32_t size)
 {
 	mem_block_t *current = heap_start;
 
 	while (current != NULL) {
 		if (!current->used && current->size >= size) {
-			return current;  /** 返回第一个足够大的块 */
+			/* 返回第一个足够大的块 */
+			return current;
 		}
 		current = current->next;
 	}
@@ -208,8 +209,8 @@ static mem_block_t* find_first_fit(flyos_u32_t size)
  */
 void flyos_mem_init(void)
 {
-	/** 初始化第一个块 */
-	heap_start = (mem_block_t *)heap_memory;
+	/* 初始化第一个块 */
+	heap_start       = (mem_block_t *)heap_memory;
 	heap_start->size = FLYOS_HEAP_SIZE;
 	heap_start->used = 0;
 	heap_start->next = NULL;
@@ -222,12 +223,12 @@ void flyos_mem_init(void)
 	free_list = heap_start;
 
 #if FLYOS_USE_MEM_STATS
-	mem_stats.total_size = FLYOS_HEAP_SIZE;
-	mem_stats.used_size = MEM_BLOCK_HEADER_SIZE;
-	mem_stats.free_size = FLYOS_HEAP_SIZE - MEM_BLOCK_HEADER_SIZE;
-	mem_stats.peak_usage = MEM_BLOCK_HEADER_SIZE;
-	mem_stats.alloc_count = 0;
-	mem_stats.free_count = 0;
+	mem_stats.total_size     = FLYOS_HEAP_SIZE;
+	mem_stats.used_size      = MEM_BLOCK_HEADER_SIZE;
+	mem_stats.free_size      = FLYOS_HEAP_SIZE - MEM_BLOCK_HEADER_SIZE;
+	mem_stats.peak_usage     = MEM_BLOCK_HEADER_SIZE;
+	mem_stats.alloc_count    = 0;
+	mem_stats.free_count     = 0;
 	mem_stats.fragment_count = 1;
 #endif
 }
@@ -235,18 +236,23 @@ void flyos_mem_init(void)
 /**
  * @brief 分配内存
  */
-void* flyos_mem_alloc(flyos_u32_t size)
+void *flyos_mem_alloc(flyos_u32_t size)
 {
 	if (size == 0) {
 		return NULL;
 	}
 
-	/** 对齐大小并添加头部 */
+	/* 对齐补齐和块头都计入上界，避免大请求回绕成小块。 */
+	if (size > UINT32_MAX - MEM_BLOCK_HEADER_SIZE - (FLYOS_MEM_ALIGNMENT - 1)) {
+		return NULL;
+	}
+
+	/* 对齐大小并添加头部 */
 	size = align_size(size) + MEM_BLOCK_HEADER_SIZE;
 
 	flyos_base_t level = flyos_enter_critical();
 
-	/** 查找首次适配 */
+	/* 查找首次适配 */
 	mem_block_t *block = find_first_fit(size);
 
 	if (block == NULL) {
@@ -254,10 +260,10 @@ void* flyos_mem_alloc(flyos_u32_t size)
 		return NULL;
 	}
 
-	/** 必要时分割 */
+	/* 必要时分割 */
 	block = split_block(block, size);
 
-	/** 标记为已使用 */
+	/* 标记为已使用 */
 	block->used = 1;
 
 #if FLYOS_USE_MEM_STATS
@@ -272,7 +278,7 @@ void* flyos_mem_alloc(flyos_u32_t size)
 
 	flyos_exit_critical(level);
 
-	/** 返回提供给用户的内存 */
+	/* 返回提供给用户的内存 */
 	return (void *)((flyos_u8_t *)block + MEM_BLOCK_HEADER_SIZE);
 }
 
@@ -287,24 +293,24 @@ void flyos_mem_free(void *ptr)
 
 	flyos_base_t level = flyos_enter_critical();
 
-	/** 获取块头部 */
+	/* 获取块头部 */
 	mem_block_t *block = (mem_block_t *)((flyos_u8_t *)ptr - MEM_BLOCK_HEADER_SIZE);
 
 #if FLYOS_USE_MEM_CHECK
-	/** 检查魔术数字 */
+	/* 检查魔术数字 */
 	if (block->magic != MEM_BLOCK_MAGIC) {
 		flyos_exit_critical(level);
 		return;
 	}
 #endif
 
-	/** 检查是否已释放 */
+	/* 检查是否已释放 */
 	if (!block->used) {
 		flyos_exit_critical(level);
 		return;
 	}
 
-	/** 标记为空闲 */
+	/* 标记为空闲 */
 	block->used = 0;
 
 #if FLYOS_USE_MEM_STATS
@@ -313,7 +319,7 @@ void flyos_mem_free(void *ptr)
 	mem_stats.free_count++;
 #endif
 
-	/** 合并相邻块 */
+	/* 合并相邻块 */
 	merge_free_blocks(block);
 
 	flyos_exit_critical(level);
@@ -322,7 +328,7 @@ void flyos_mem_free(void *ptr)
 /**
  * @brief 重新分配内存
  */
-void* flyos_mem_realloc(void *ptr, flyos_u32_t new_size)
+void *flyos_mem_realloc(void *ptr, flyos_u32_t new_size)
 {
 	if (ptr == NULL) {
 		return flyos_mem_alloc(new_size);
@@ -348,12 +354,12 @@ void* flyos_mem_realloc(void *ptr, flyos_u32_t new_size)
 
 	flyos_exit_critical(level);
 
-	/** 如果更小，直接返回 */
+	/* 如果更小，直接返回 */
 	if (new_size <= old_size) {
 		return ptr;
 	}
 
-	/** 分配新块 */
+	/* 分配新块 */
 	void *new_ptr = flyos_mem_alloc(new_size);
 	if (new_ptr != NULL) {
 		memcpy(new_ptr, ptr, old_size);
@@ -366,14 +372,14 @@ void* flyos_mem_realloc(void *ptr, flyos_u32_t new_size)
 /**
  * @brief 分配并清零内存
  */
-void* flyos_mem_calloc(flyos_u32_t count, flyos_u32_t size)
+void *flyos_mem_calloc(flyos_u32_t count, flyos_u32_t size)
 {
 	if (count > 0 && size > UINT32_MAX / count) {
 		return NULL;
 	}
 
 	flyos_u32_t total_size = count * size;
-	void *ptr = flyos_mem_alloc(total_size);
+	void       *ptr        = flyos_mem_alloc(total_size);
 
 	if (ptr != NULL) {
 		memset(ptr, 0, total_size);
@@ -390,10 +396,11 @@ void flyos_mem_get_stats(flyos_mem_stats_t *stats)
 {
 	if (stats != NULL) {
 		flyos_base_t level = flyos_enter_critical();
-		*stats = mem_stats;
+		*stats             = mem_stats;
 		flyos_exit_critical(level);
 	}
 }
 #endif
 
-#endif /* FLYOS_USE_HEAP */
+/* FLYOS_USE_HEAP */
+#endif

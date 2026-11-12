@@ -1,6 +1,6 @@
 /******************************************************************************
  * @file    flyos_type.h
- * @brief   FlyOS 基础类型定义与系统常量
+ * @brief FlyOS 基础类型定义与系统常量
  * @version 1.0.0
  * @date    2024
  *
@@ -39,8 +39,8 @@
  * - flyos_<name>_t : 系统专用类型
  * - FLYOS_<NAME> : 系统常量宏
  *
- * @note   所有 FlyOS 类型均以 flyos_ 为前缀，避免命名冲突
- * @note   易失性类型应用于访问硬件寄存器或中断共享变量
+ * @note 所有 FlyOS 类型均以 flyos_ 为前缀，避免命名冲突
+ * @note 易失性类型应用于访问硬件寄存器或中断共享变量
  *
  *****************************************************************************/
 
@@ -56,49 +56,49 @@ extern "C" {
 #endif
 
 /* 版本信息 */
-#define FLYOS_VERSION_MAJOR      1
-#define FLYOS_VERSION_MINOR      1
-#define FLYOS_VERSION_PATCH      0
+#define FLYOS_VERSION_MAJOR 1
+#define FLYOS_VERSION_MINOR 1
+#define FLYOS_VERSION_PATCH 0
 
 /* 基本类型 */
 
 /* 无符号8位整数 */
-typedef uint8_t             flyos_u8_t;
+typedef uint8_t  flyos_u8_t;
 /* 有符号8位整数 */
-typedef int8_t              flyos_s8_t;
+typedef int8_t   flyos_s8_t;
 /* 无符号16位整数 */
-typedef uint16_t            flyos_u16_t;
+typedef uint16_t flyos_u16_t;
 /* 有符号16位整数 */
-typedef int16_t             flyos_s16_t;
+typedef int16_t  flyos_s16_t;
 /* 无符号32位整数 */
-typedef uint32_t            flyos_u32_t;
+typedef uint32_t flyos_u32_t;
 /* 有符号32位整数 */
-typedef int32_t             flyos_s32_t;
+typedef int32_t  flyos_s32_t;
 /* 无符号64位整数 */
-typedef uint64_t            flyos_u64_t;
+typedef uint64_t flyos_u64_t;
 /* 有符号64位整数 */
-typedef int64_t             flyos_s64_t;
+typedef int64_t  flyos_s64_t;
 
 /* 易失性无符号8位整数 */
-typedef volatile uint8_t    flyos_vu8_t;
+typedef volatile uint8_t  flyos_vu8_t;
 /* 易失性无符号16位整数 */
-typedef volatile uint16_t   flyos_vu16_t;
+typedef volatile uint16_t flyos_vu16_t;
 /* 易失性无符号32位整数 */
-typedef volatile uint32_t   flyos_vu32_t;
+typedef volatile uint32_t flyos_vu32_t;
 
 /* 32位浮点数 */
-typedef float               flyos_f32_t;
+typedef float  flyos_f32_t;
 /* 64位浮点数 */
-typedef double              flyos_f64_t;
+typedef double flyos_f64_t;
 
 /* 通用句柄类型 */
-typedef void*               flyos_handle_t;
+typedef void    *flyos_handle_t;
 /* 系统tick计数器类型 */
-typedef uint32_t            flyos_tick_t;
+typedef uint32_t flyos_tick_t;
 /* 中断优先级类型 */
-typedef uint32_t            flyos_base_t;
+typedef uint32_t flyos_base_t;
 /* 错误码类型 */
-typedef int32_t             flyos_err_t;
+typedef int32_t  flyos_err_t;
 
 /* 错误码 */
 
@@ -121,21 +121,21 @@ typedef int32_t             flyos_err_t;
  * @FLYOS_EDEADLK: 死锁检测
  */
 typedef enum {
-	FLYOS_OK                 = 0,
-	FLYOS_ERROR             = -1,
-	FLYOS_TIMEOUT           = -2,
-	FLYOS_BUSY              = -3,
-	FLYOS_FULL              = -4,
-	FLYOS_EMPTY             = -5,
-	FLYOS_NOMEM             = -6,
-	FLYOS_INVALID           = -7,
-	FLYOS_NOT_READY         = -8,
-	FLYOS_PERMISSION        = -9,
-	FLYOS_STACK_OVERFLOW    = -10,
-	FLYOS_EPERM             = -11,
-	FLYOS_EINTR             = -12,
-	FLYOS_EAGAIN            = -13,
-	FLYOS_EDEADLK           = -14
+	FLYOS_OK             = 0,
+	FLYOS_ERROR          = -1,
+	FLYOS_TIMEOUT        = -2,
+	FLYOS_BUSY           = -3,
+	FLYOS_FULL           = -4,
+	FLYOS_EMPTY          = -5,
+	FLYOS_NOMEM          = -6,
+	FLYOS_INVALID        = -7,
+	FLYOS_NOT_READY      = -8,
+	FLYOS_PERMISSION     = -9,
+	FLYOS_STACK_OVERFLOW = -10,
+	FLYOS_EPERM          = -11,
+	FLYOS_EINTR          = -12,
+	FLYOS_EAGAIN         = -13,
+	FLYOS_EDEADLK        = -14
 } flyos_error_t;
 
 /* 任务状态 */
@@ -148,10 +148,10 @@ typedef enum {
  * @FLYOS_TASK_CLOSE: 任务已关闭/删除
  */
 typedef enum {
-	FLYOS_TASK_INIT         = 0x00,
-	FLYOS_TASK_READY        = 0x01,
-	FLYOS_TASK_BLOCK        = 0x02,
-	FLYOS_TASK_CLOSE        = 0x04
+	FLYOS_TASK_INIT  = 0x00,
+	FLYOS_TASK_READY = 0x01,
+	FLYOS_TASK_BLOCK = 0x02,
+	FLYOS_TASK_CLOSE = 0x04
 } flyos_task_state_t;
 
 /**
@@ -162,35 +162,35 @@ typedef enum {
  * @FLYOS_BLOCK_SUSPEND: 挂起阻塞
  */
 typedef enum {
-	FLYOS_BLOCK_NONE        = 0x00,
-	FLYOS_BLOCK_DELAY       = 0x01,
-	FLYOS_BLOCK_IPC         = 0x02,
-	FLYOS_BLOCK_SUSPEND     = 0x04
+	FLYOS_BLOCK_NONE    = 0x00,
+	FLYOS_BLOCK_DELAY   = 0x01,
+	FLYOS_BLOCK_IPC     = 0x02,
+	FLYOS_BLOCK_SUSPEND = 0x04
 } flyos_block_reason_t;
 
 /* 超时值 */
 
 /* 不等待超时 */
-#define FLYOS_NO_WAIT           0
+#define FLYOS_NO_WAIT      0
 /* 永久等待超时 */
-#define FLYOS_WAIT_FOREVER      0xFFFFFFFF
+#define FLYOS_WAIT_FOREVER 0xFFFFFFFF
 
 /* 编译器属性 */
 
 /* 强制内联函数 */
-#define FLYOS_INLINE            static inline
+#define FLYOS_INLINE     static inline
 /* 弱符号(可被覆盖) */
-#define FLYOS_WEAK              __attribute__((weak))
+#define FLYOS_WEAK       __attribute__((weak))
 /* 函数永不返回 */
-#define FLYOS_NORETURN          __attribute__((noreturn))
+#define FLYOS_NORETURN   __attribute__((noreturn))
 /* 紧凑结构体 */
-#define FLYOS_PACKED            __attribute__((packed))
+#define FLYOS_PACKED     __attribute__((packed))
 /* 对齐到指定边界 */
-#define FLYOS_ALIGNED(x)        __attribute__((aligned(x)))
+#define FLYOS_ALIGNED(x) __attribute__((aligned(x)))
 /* 放置在指定段 */
-#define FLYOS_SECTION(x)        __attribute__((section(x)))
+#define FLYOS_SECTION(x) __attribute__((section(x)))
 /* 标记参数未使用 */
-#define FLYOS_UNUSED(x)         ((void)(x))
+#define FLYOS_UNUSED(x)  ((void)(x))
 
 /* 实用宏 */
 
@@ -200,27 +200,26 @@ typedef enum {
  * @type: 容器结构体类型
  * @member: 成员名称
  */
-#define FLYOS_CONTAINER_OF(ptr, type, member) \
-	((type *)((char *)(ptr) - offsetof(type, member)))
+#define FLYOS_CONTAINER_OF(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
 
 /* 获取两个值的最小值 */
-#define FLYOS_MIN(a, b)         ((a) < (b) ? (a) : (b))
+#define FLYOS_MIN(a, b) ((a) < (b) ? (a) : (b))
 /* 获取两个值的最大值 */
-#define FLYOS_MAX(a, b)         ((a) > (b) ? (a) : (b))
+#define FLYOS_MAX(a, b) ((a) > (b) ? (a) : (b))
 /* 获取绝对值 */
-#define FLYOS_ABS(x)            ((x) < 0 ? -(x) : (x))
+#define FLYOS_ABS(x)    ((x) < 0 ? -(x) : (x))
 
 /* 获取数组大小 */
-#define FLYOS_ARRAY_SIZE(arr)   (sizeof (arr) / sizeof ((arr)[0]))
+#define FLYOS_ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
 
 /* 创建位掩码 */
-#define FLYOS_BIT(n)            (1UL << (n))
+#define FLYOS_BIT(n)          (1UL << (n))
 /* 设置位 */
-#define FLYOS_BIT_SET(x, n)     ((x) |= FLYOS_BIT(n))
+#define FLYOS_BIT_SET(x, n)   ((x) |= FLYOS_BIT(n))
 /* 清除位 */
-#define FLYOS_BIT_CLEAR(x, n)   ((x) &= ~FLYOS_BIT(n))
+#define FLYOS_BIT_CLEAR(x, n) ((x) &= ~FLYOS_BIT(n))
 /* 测试位 */
-#define FLYOS_BIT_TEST(x, n)    ((x) & FLYOS_BIT(n))
+#define FLYOS_BIT_TEST(x, n)  ((x) & FLYOS_BIT(n))
 
 /* 分支预测提示(编译器优化) */
 
@@ -231,7 +230,7 @@ typedef enum {
  * 用于优化热路径代码，减少分支预测失败。
  */
 #ifndef likely
-#define likely(x)   __builtin_expect(!!(x), 1)
+#define likely(x) __builtin_expect(!!(x), 1)
 #endif
 
 /**
@@ -271,7 +270,7 @@ typedef enum {
  *
  * 用于检测野指针和内存损坏: 0xF1E05A5A = "FLYOS_AS"
  */
-#define FLYOS_IPC_MAGIC         0xF1E05A5A
+#define FLYOS_IPC_MAGIC 0xF1E05A5A
 
 /*===========================================================================*/
 /* IPC对象和任务标志位定义                                                    */
@@ -282,19 +281,20 @@ typedef enum {
  * @FLYOS_IPC_FLAG_STATIC: 对象静态创建
  * @FLYOS_IPC_FLAG_QUEUE_BUFFER_STATIC: 队列缓冲区静态创建
  */
-#define FLYOS_IPC_FLAG_STATIC               0x01
-#define FLYOS_IPC_FLAG_QUEUE_BUFFER_STATIC  0x02
+#define FLYOS_IPC_FLAG_STATIC              0x01
+#define FLYOS_IPC_FLAG_QUEUE_BUFFER_STATIC 0x02
 
 /**
  * 任务标志位
  * @FLYOS_TASK_FLAG_TCB_STATIC: TCB是静态分配的
  * @FLYOS_TASK_FLAG_STACK_DYNAMIC: 栈是动态分配的
  */
-#define FLYOS_TASK_FLAG_TCB_STATIC          0x01
-#define FLYOS_TASK_FLAG_STACK_DYNAMIC       0x02
+#define FLYOS_TASK_FLAG_TCB_STATIC    0x01
+#define FLYOS_TASK_FLAG_STACK_DYNAMIC 0x02
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* FLYOS_TYPE_H */
+/* FLYOS_TYPE_H */
+#endif

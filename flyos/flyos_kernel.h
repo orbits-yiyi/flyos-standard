@@ -1,6 +1,6 @@
 /******************************************************************************
  * @file    flyos_kernel.h
- * @brief   FlyOS 内核核心接口
+ * @brief FlyOS 内核核心接口
  * @version 1.0.0
  * @date    2024
  *
@@ -41,7 +41,7 @@
  * 6. 内核内部接口
  * 7. 用户钩子函数
  *
- * @note   优先级数值越小优先级越高（0 = 最高优先级）
+ * @note 优先级数值越小优先级越高（0 = 最高优先级）
  *
  *****************************************************************************/
 
@@ -83,13 +83,13 @@ typedef void (*flyos_task_proc_t)(void *param);
  * 当FLYOS_USE_HEAP=0时，stack_buffer必须非NULL。
  */
 typedef struct {
-	const char          *name;
-	flyos_task_proc_t    proc;
-	void                *param;
-	void                *stack_buffer;
-	flyos_u32_t          stack_size;
-	flyos_u8_t           priority;
-	flyos_tick_t         time_slice;
+	const char       *name;
+	flyos_task_proc_t proc;
+	void             *param;
+	void             *stack_buffer;
+	flyos_u32_t       stack_size;
+	flyos_u8_t        priority;
+	flyos_tick_t      time_slice;
 } flyos_task_config_t;
 
 /**
@@ -119,26 +119,26 @@ typedef struct {
  */
 typedef struct flyos_task_control_block {
 	/* 硬件上下文 */
-	void               *stack_pointer;
+	void *stack_pointer;
 
 	/* 任务标识 */
-	char                name[FLYOS_MAX_TASK_NAME];
-	flyos_u8_t          priority;
-	flyos_u8_t          base_priority;
-	flyos_u8_t          state;
-	flyos_u8_t          flags;
+	char       name[FLYOS_MAX_TASK_NAME];
+	flyos_u8_t priority;
+	flyos_u8_t base_priority;
+	flyos_u8_t state;
+	flyos_u8_t flags;
 
 	/* 时间管理 */
-	flyos_tick_t        time_slice;
-	flyos_tick_t        remaining_time_slice;
-	flyos_u8_t          block_reason;
-	flyos_u8_t          reserved2;
-	flyos_u8_t          reserved3;
-	flyos_u8_t          reserved4;
+	flyos_tick_t time_slice;
+	flyos_tick_t remaining_time_slice;
+	flyos_u8_t   block_reason;
+	flyos_u8_t   reserved2;
+	flyos_u8_t   reserved3;
+	flyos_u8_t   reserved4;
 
 	/* 栈信息 */
-	void               *stack_base;
-	flyos_u32_t         stack_size;
+	void       *stack_base;
+	flyos_u32_t stack_size;
 
 	/* 就绪队列/等待队列链表节点 */
 	struct {
@@ -148,24 +148,32 @@ typedef struct flyos_task_control_block {
 
 	/* 定时器队列链表节点(Delta队列) */
 	struct {
-		flyos_tick_t delta;
+		flyos_tick_t                     delta;
 		struct flyos_task_control_block *next;
 		struct flyos_task_control_block *prev;
 	} timer_delta_link;
 
 	/* 阻塞信息 */
-	void               *block_object;
-	flyos_err_t         error_code;
+	void       *block_object;
+	flyos_err_t error_code;
+
+#if FLYOS_USE_SEMAPHORE || FLYOS_USE_MUTEX || FLYOS_USE_QUEUE || FLYOS_USE_EVENT || FLYOS_USE_MAILBOX
+	struct flyos_wait_queue *wait_queue; /* 实际所属等待队列，避免队列和邮箱在两个方向上重复摘链。 */
+#endif
+
+#if FLYOS_USE_MUTEX
+	struct flyos_mutex *owned_mutexes; /* 当前任务持有的互斥锁，用于重新计算有效优先级。 */
+#endif
 
 	/* 统计信息 */
 #if FLYOS_USE_TASK_STAT
-	flyos_u32_t         run_time;
-	flyos_u32_t         switch_count;
-	flyos_u32_t         max_stack_used;
+	flyos_u32_t run_time;
+	flyos_u32_t switch_count;
+	flyos_u32_t max_stack_used;
 #endif
 
 	/* 用户数据 */
-	void                *user_data;
+	void *user_data;
 } flyos_tcb_t;
 
 /*===========================================================================*/
@@ -275,10 +283,7 @@ flyos_u32_t flyos_kernel_get_version(void);
  * flyos_tcb_t *task = flyos_task_create(&tcb_buffer, &cfg);
  * @endcode
  */
-flyos_tcb_t* flyos_task_create(
-	flyos_tcb_t *tcb_buffer,
-	const flyos_task_config_t *config
-);
+flyos_tcb_t *flyos_task_create(flyos_tcb_t *tcb_buffer, const flyos_task_config_t *config);
 
 /**
  * @brief 删除任务
@@ -292,14 +297,15 @@ flyos_tcb_t* flyos_task_create(
  *          - 动态分配的栈：自动释放栈内存
  *          - 静态提供的栈：不释放栈内存
  *
- *          如果删除当前任务，立即调用调度器切换到其他任务。
+ *          如果删除当前任务，立即请求调度；动态资源由 Idle 在切出后回收。
  *
  * @param[in] task 任务句柄(NULL=删除当前任务)
  *
  * @return 成功返回FLYOS_OK，否则返回错误码
+ *         持有互斥锁，或调度锁定时删除当前任务，返回FLYOS_BUSY。
  *
  * @note Context: 任务上下文
- * @note 删除当前任务时永不返回
+ * @note 成功删除当前任务后永不返回；删除被拒绝时返回错误码。
  * @note 静态创建的TCB不会释放内存，用户需自行管理缓冲区生命周期
  * @warning 不能删除空闲任务
  * @warning 删除其他任务时，确保该任务未持有资源(互斥锁等)
@@ -405,7 +411,7 @@ flyos_err_t flyos_task_set_priority(flyos_tcb_t *task, flyos_u8_t priority);
  *
  * @note Context: 任务上下文，不能在中断或调度器未启动时调用
  */
-flyos_tcb_t* flyos_task_get_current(void);
+flyos_tcb_t *flyos_task_get_current(void);
 
 /**
  * @brief 获取任务名称
@@ -416,7 +422,7 @@ flyos_tcb_t* flyos_task_get_current(void);
  *
  * @note Context: 任意上下文
  */
-const char* flyos_task_get_name(flyos_tcb_t *task);
+const char *flyos_task_get_name(flyos_tcb_t *task);
 
 /**
  * @brief 获取任务状态
@@ -635,4 +641,5 @@ void flyos_assert_failed(const char *file, int line);
 }
 #endif
 
-#endif /* FLYOS_KERNEL_H */
+/* FLYOS_KERNEL_H */
+#endif

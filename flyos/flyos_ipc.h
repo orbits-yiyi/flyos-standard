@@ -1,6 +1,6 @@
 /******************************************************************************
  * @file    flyos_ipc.h
- * @brief   FlyOS 进程间通信（IPC）子系统
+ * @brief FlyOS 进程间通信（IPC）子系统
  * @version 1.0.0
  * @date    2024
  *
@@ -78,12 +78,12 @@
  *
  * - 统一等待队列基础设施，插入/删除操作均为 O(1) 时间复杂度
  * - 基于位图加速的优先级调度机制
- * - 互斥锁支持链式优先级继承（最大深度 MAX_INHERIT_DEPTH）
+ * - 互斥锁支持链式优先级继承，入队前按 MAX_INHERIT_DEPTH 检查下游等待链
  * - 支持静态和动态内存分配两种创建方式
  * - 提供 ISR 安全的中断上下文操作接口
  * - 可选的对象命名和调试跟踪功能
  *
- * @note   所有 IPC 对象均继承自 flyos_ipc_base_t 实现统一管理
+ * @note 所有 IPC 对象均继承自 flyos_ipc_base_t 实现统一管理
  *
  * @warning 信号量不支持优先级继承！若需互斥保护以避免优先级反转问题，
  *          请使用互斥锁（Mutex）而非信号量。
@@ -109,8 +109,8 @@ extern "C" {
  * @prio_list: 每个优先级的独立链表(32个优先级)
  * @note：优先级位图 + 分层链表，实现O(1)插入和查找。
  */
-typedef struct {
-	flyos_u32_t ready_bitmap;
+typedef struct flyos_wait_queue {
+	flyos_u32_t  ready_bitmap;
 	flyos_tcb_t *prio_list[FLYOS_NUM_PRIORITY_LEVELS];
 } flyos_wait_queue_t;
 
@@ -125,11 +125,11 @@ typedef struct {
  * @note: 所有IPC对象均继承此基类，实现统一管理
  */
 typedef struct {
-	flyos_u32_t magic;
+	flyos_u32_t      magic;
 	flyos_ipc_type_t type;
-	flyos_u8_t flags;
-	flyos_u8_t reserved1;
-	flyos_u16_t reserved2;
+	flyos_u8_t       flags;
+	flyos_u8_t       reserved1;
+	flyos_u16_t      reserved2;
 
 #if FLYOS_USE_IPC_NAME
 	const char *name;
@@ -137,7 +137,7 @@ typedef struct {
 
 #if FLYOS_USE_ASSERT
 	const char *file;
-	int line;
+	int         line;
 #endif
 } flyos_ipc_base_t;
 
@@ -199,11 +199,7 @@ typedef struct {
  *      flyos_semaphore_t *sem = flyos_semaphore_create(&sem_buffer, 0, 10);
  * @endcode
  */
-flyos_semaphore_t* flyos_semaphore_create(
-	flyos_semaphore_t *sem_buffer,
-	flyos_u32_t init_count,
-	flyos_u32_t max_count
-);
+flyos_semaphore_t *flyos_semaphore_create(flyos_semaphore_t *sem_buffer, flyos_u32_t init_count, flyos_u32_t max_count);
 
 /**
  * @brief 删除信号量
@@ -270,7 +266,8 @@ flyos_err_t flyos_semaphore_signal_from_isr(flyos_semaphore_t *sem);
  */
 flyos_u32_t flyos_semaphore_get_count(flyos_semaphore_t *sem);
 
-#endif /* FLYOS_USE_SEMAPHORE */
+/* FLYOS_USE_SEMAPHORE */
+#endif
 
 /*===========================================================================*/
 /* 互斥锁 - 支持优先级继承的互斥机制                                           */
@@ -289,7 +286,7 @@ flyos_u32_t flyos_semaphore_get_count(flyos_semaphore_t *sem);
  *
  * 互斥锁特性：
  * - 支持优先级继承，防止优先级反转
- * - 支持链式继承(A→B→C，最大深度FLYOS_MAX_INHERIT_DEPTH)
+ * - 支持链式继承(A→B→C)，FLYOS_MAX_INHERIT_DEPTH 限制入队前的下游检查深度
  * - 死锁检测(访问过的任务记录)
  * - 可选递归锁定(同一任务可多次lock)
  *
@@ -298,13 +295,14 @@ flyos_u32_t flyos_semaphore_get_count(flyos_semaphore_t *sem);
  * - 临界区保护
  * - 避免优先级反转
  */
-typedef struct {
-	flyos_ipc_base_t   base;
-	flyos_wait_queue_t wait_queue;
-	flyos_tcb_t       *owner;
-	flyos_u8_t         original_priority;
-	flyos_u8_t         inherited_priority;
-	flyos_u16_t        nest_count;
+typedef struct flyos_mutex {
+	flyos_ipc_base_t    base;
+	flyos_wait_queue_t  wait_queue;
+	flyos_tcb_t        *owner;
+	flyos_u8_t          original_priority;
+	flyos_u8_t          inherited_priority;
+	flyos_u16_t         nest_count;
+	struct flyos_mutex *owner_next; /* 同一任务持有的下一把锁。 */
 } flyos_mutex_t;
 
 /**
@@ -332,7 +330,7 @@ typedef struct {
  * flyos_mutex_t *mutex = flyos_mutex_create(&mutex_buffer);
  * @endcode
  */
-flyos_mutex_t* flyos_mutex_create(flyos_mutex_t *mutex_buffer);
+flyos_mutex_t *flyos_mutex_create(flyos_mutex_t *mutex_buffer);
 
 /**
  * @brief 删除互斥锁
@@ -388,9 +386,10 @@ flyos_err_t flyos_mutex_unlock(flyos_mutex_t *mutex);
  *
  * @note Context: 任意上下文
  */
-flyos_tcb_t* flyos_mutex_get_owner(flyos_mutex_t *mutex);
+flyos_tcb_t *flyos_mutex_get_owner(flyos_mutex_t *mutex);
 
-#endif /* FLYOS_USE_MUTEX */
+/* FLYOS_USE_MUTEX */
+#endif
 
 /*===========================================================================*/
 /* 消息队列 - FIFO消息传递机制                                               */
@@ -426,15 +425,15 @@ flyos_tcb_t* flyos_mutex_get_owner(flyos_mutex_t *mutex);
  * - 事件日志
  */
 typedef struct {
-	flyos_ipc_base_t base;
+	flyos_ipc_base_t   base;
 	flyos_wait_queue_t send_queue;
 	flyos_wait_queue_t recv_queue;
-	void *buffer;
-	flyos_u32_t item_size;
-	flyos_u32_t max_items;
-	flyos_u32_t item_count;
-	flyos_u32_t read_index;
-	flyos_u32_t write_index;
+	void              *buffer;
+	flyos_u32_t        item_size;
+	flyos_u32_t        max_items;
+	flyos_u32_t        item_count;
+	flyos_u32_t        read_index;
+	flyos_u32_t        write_index;
 } flyos_queue_t;
 
 /**
@@ -469,12 +468,8 @@ typedef struct {
  * flyos_queue_t *queue = flyos_queue_create(&queue_buffer, item_buffer, sizeof(int), 10);
  * @endcode
  */
-flyos_queue_t* flyos_queue_create(
-	flyos_queue_t *queue_buffer,
-	void *item_buffer,
-	flyos_u32_t item_size,
-	flyos_u32_t max_items
-);
+flyos_queue_t *
+flyos_queue_create(flyos_queue_t *queue_buffer, void *item_buffer, flyos_u32_t item_size, flyos_u32_t max_items);
 
 /**
  * @brief 删除消息队列
@@ -558,7 +553,8 @@ flyos_u32_t flyos_queue_get_count(flyos_queue_t *queue);
  */
 flyos_u32_t flyos_queue_get_space(flyos_queue_t *queue);
 
-#endif /* FLYOS_USE_QUEUE */
+/* FLYOS_USE_QUEUE */
+#endif
 
 /*===========================================================================*/
 /* 事件标志 - 基于位的同步机制                                               */
@@ -607,8 +603,8 @@ typedef struct {
  * FLYOS_EVENT_WAIT_ALL | FLYOS_EVENT_CLEAR_ON_EXIT
  */
 typedef enum {
-	FLYOS_EVENT_WAIT_ANY = 0,
-	FLYOS_EVENT_WAIT_ALL = 1,
+	FLYOS_EVENT_WAIT_ANY      = 0,
+	FLYOS_EVENT_WAIT_ALL      = 1,
 	FLYOS_EVENT_CLEAR_ON_EXIT = 2
 } flyos_event_wait_mode_t;
 
@@ -637,7 +633,7 @@ typedef enum {
  * flyos_event_t *event = flyos_event_create(&event_buffer);
  * @endcode
  */
-flyos_event_t* flyos_event_create(flyos_event_t *event_buffer);
+flyos_event_t *flyos_event_create(flyos_event_t *event_buffer);
 
 /**
  * @brief 删除事件标志
@@ -703,9 +699,11 @@ flyos_err_t flyos_event_clear(flyos_event_t *event, flyos_u32_t flags);
  *     flyos_event_wait(event, 0x03, FLYOS_EVENT_WAIT_ANY | FLYOS_EVENT_CLEAR_ON_EXIT,
  *                      1000, &result);
  */
-flyos_err_t flyos_event_wait(flyos_event_t *event, flyos_u32_t flags,
-			     flyos_event_wait_mode_t mode, flyos_tick_t timeout,
-			     flyos_u32_t *result_flags);
+flyos_err_t flyos_event_wait(flyos_event_t          *event,
+                             flyos_u32_t             flags,
+                             flyos_event_wait_mode_t mode,
+                             flyos_tick_t            timeout,
+                             flyos_u32_t            *result_flags);
 
 /**
  * @brief 获取当前事件标志
@@ -718,7 +716,8 @@ flyos_err_t flyos_event_wait(flyos_event_t *event, flyos_u32_t flags,
  */
 flyos_u32_t flyos_event_get_flags(flyos_event_t *event);
 
-#endif /* FLYOS_USE_EVENT */
+/* FLYOS_USE_EVENT */
+#endif
 
 /*===========================================================================*/
 /* 邮箱 - 轻量级单消息传递                                                    */
@@ -753,11 +752,11 @@ flyos_u32_t flyos_event_get_flags(flyos_event_t *event);
  * - 单对单高频通信 → 使用邮箱
  */
 typedef struct {
-	flyos_ipc_base_t base;
+	flyos_ipc_base_t   base;
 	flyos_wait_queue_t send_queue;
 	flyos_wait_queue_t recv_queue;
-	void *message;
-	bool full;
+	void              *message;
+	bool               full;
 } flyos_mailbox_t;
 
 /**
@@ -786,7 +785,7 @@ typedef struct {
  * flyos_mailbox_t *mbox = flyos_mailbox_create(&mbox_buffer);
  * @endcode
  */
-flyos_mailbox_t* flyos_mailbox_create(flyos_mailbox_t *mbox_buffer);
+flyos_mailbox_t *flyos_mailbox_create(flyos_mailbox_t *mbox_buffer);
 
 /**
  * @brief 删除邮箱
@@ -819,8 +818,7 @@ flyos_err_t flyos_mailbox_delete(flyos_mailbox_t *mbox);
  * @note Context: 任务上下文
  * @note Time complexity: O(1)
  */
-flyos_err_t flyos_mailbox_send(flyos_mailbox_t *mbox, void *msg,
-                               flyos_tick_t timeout);
+flyos_err_t flyos_mailbox_send(flyos_mailbox_t *mbox, void *msg, flyos_tick_t timeout);
 
 /**
  * @brief 从邮箱接收消息
@@ -835,8 +833,7 @@ flyos_err_t flyos_mailbox_send(flyos_mailbox_t *mbox, void *msg,
  * @note Context: 任务上下文
  * @note Time complexity: O(1)
  */
-flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg,
-                                  flyos_tick_t timeout);
+flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg, flyos_tick_t timeout);
 
 /**
  * @brief 从ISR发送消息到邮箱
@@ -851,7 +848,8 @@ flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg,
  */
 flyos_err_t flyos_mailbox_send_from_isr(flyos_mailbox_t *mbox, void *msg);
 
-#endif /* FLYOS_USE_MAILBOX */
+/* FLYOS_USE_MAILBOX */
+#endif
 
 /*===========================================================================*/
 /* 内核内部接口                                                               */
@@ -868,8 +866,15 @@ flyos_err_t flyos_mailbox_send_from_isr(flyos_mailbox_t *mbox, void *msg);
  */
 void flyos_ipc_remove_task_from_wait_list(flyos_tcb_t *task);
 
+/**
+ * @brief 更新任务基础优先级及等待关系中的优先级继承
+ * @note 调用方必须持有临界区。
+ */
+void flyos_ipc_set_task_priority(flyos_tcb_t *task, flyos_u8_t priority);
+
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* FLYOS_IPC_H */
+/* FLYOS_IPC_H */
+#endif

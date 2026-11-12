@@ -1,6 +1,6 @@
 /**
  * @file    flyos_ipc.c
- * @brief   FLYOS 进程间通信机制实现
+ * @brief FLYOS 进程间通信机制实现
  * @details 提供信号量、互斥锁、消息队列、事件标志、邮箱等IPC对象的完整实现。
  *          包含O(1)等待队列、优先级继承、位图索引优化等。
  * @version 1.0.12
@@ -13,25 +13,35 @@
 #include "flyos_mem.h"
 #include <string.h>
 
+#if FLYOS_USE_SEMAPHORE || FLYOS_USE_MUTEX || FLYOS_USE_QUEUE || FLYOS_USE_EVENT || FLYOS_USE_MAILBOX
+
+#if FLYOS_USE_EVENT
+static void event_update_waiters(flyos_event_t *event, flyos_u8_t priority);
+#endif
+
 /*===========================================================================*/
 /* 通用IPC宏定义                                                             */
 /*===========================================================================*/
 
 /* 临界区管理宏 */
-#define IPC_ENTER(obj, ret) \
-	do { \
-		if (!(obj)) return (ret); \
+#define IPC_ENTER(obj, ret)             \
+	do {                                \
+		if (!(obj)) {                   \
+			return (ret);               \
+		}                               \
 		level = flyos_enter_critical(); \
-	} while(0)
+	} while (0)
 
 #define IPC_EXIT() flyos_exit_critical(level)
 
 /* ISR临界区管理宏 */
-#define IPC_ENTER_ISR(obj, ret) \
-	do { \
-		if (!(obj)) return (ret); \
+#define IPC_ENTER_ISR(obj, ret)                  \
+	do {                                         \
+		if (!(obj)) {                            \
+			return (ret);                        \
+		}                                        \
 		level = flyos_enter_critical_from_isr(); \
-	} while(0)
+	} while (0)
 
 #define IPC_EXIT_ISR() flyos_exit_critical_from_isr(level)
 
@@ -40,12 +50,12 @@
 /*===========================================================================*/
 
 /**
- * @brief   初始化等待队列
+ * @brief 初始化等待队列
  * @details 初始化等待队列的位图和优先级链表数组，O(1)时间复杂度。
  *
  * @param[in,out] wq  等待队列指针
  *
- * @note    任意上下文初始化时调用
+ * @note 任意上下文初始化时调用
  */
 static void wait_queue_init(flyos_wait_queue_t *wq)
 {
@@ -58,14 +68,14 @@ static void wait_queue_init(flyos_wait_queue_t *wq)
 }
 
 /**
- * @brief   插入任务到等待队列
+ * @brief 插入任务到等待队列
  * @details 将任务插入到对应优先级的链表头部，并更新位图。
  *          使用O(1)插入算法。
  *
  * @param[in,out] wq    等待队列指针
  * @param[in,out] task  要插入的任务TCB指针
  *
- * @note    临界区内调用
+ * @note 临界区内调用
  */
 static void wait_queue_insert(flyos_wait_queue_t *wq, flyos_tcb_t *task)
 {
@@ -84,24 +94,28 @@ static void wait_queue_insert(flyos_wait_queue_t *wq, flyos_tcb_t *task)
 	}
 
 	wq->prio_list[priority] = task;
+	task->wait_queue        = wq;
 
 	/* 更新位图 */
 	wq->ready_bitmap |= (1UL << priority);
 }
 
 /**
- * @brief   从等待队列移除任务
+ * @brief 从等待队列移除任务
  * @details 从对应优先级的链表中移除任务，如果链表变空则清除位图标志。
  *          使用O(1)移除算法。
  *
  * @param[in,out] wq    等待队列指针
  * @param[in,out] task  要移除的任务TCB指针
  *
- * @note    临界区内调用
+ * @note 临界区内调用
  */
 static void wait_queue_remove(flyos_wait_queue_t *wq, flyos_tcb_t *task)
 {
 	if (wq == NULL || task == NULL) {
+		return;
+	}
+	if (task->wait_queue != wq) {
 		return;
 	}
 
@@ -127,20 +141,21 @@ static void wait_queue_remove(flyos_wait_queue_t *wq, flyos_tcb_t *task)
 	/* 清除任务指针 */
 	task->rdy_wait_link.next = NULL;
 	task->rdy_wait_link.prev = NULL;
+	task->wait_queue         = NULL;
 }
 
 /**
- * @brief   移除并返回最高优先级任务
+ * @brief 移除并返回最高优先级任务
  * @details 使用__builtin_ctz硬件指令快速查找最高优先级，最低位，
  *          从队列移除该任务并返回，O(1)时间复杂度。
  *
  * @param[in,out] wq  等待队列指针
  *
- * @return  最高优先级任务TCB指针，队列为空时返回NULL
+ * @return 最高优先级任务TCB指针，队列为空时返回NULL
  *
- * @note    临界区内调用
+ * @note 临界区内调用
  */
-static flyos_tcb_t* wait_queue_remove_highest(flyos_wait_queue_t *wq)
+static flyos_tcb_t *wait_queue_remove_highest(flyos_wait_queue_t *wq)
 {
 	if (wq == NULL || wq->ready_bitmap == 0) {
 		return NULL;
@@ -161,7 +176,7 @@ static flyos_tcb_t* wait_queue_remove_highest(flyos_wait_queue_t *wq)
 }
 
 /**
- * @brief   检查等待队列是否为空
+ * @brief 检查等待队列是否为空
  * @details 通过检查ready_bitmap是否为0来判断队列是否为空，O(1)时间复杂度。
  *
  * @param[in] wq  等待队列指针
@@ -183,7 +198,7 @@ static bool wait_queue_is_empty(flyos_wait_queue_t *wq)
 /*===========================================================================*/
 
 /**
- * @brief   验证IPC对象有效性
+ * @brief 验证IPC对象有效性
  * @details 检查IPC对象的魔术数字和类型标识，防止野指针和类型混淆。
  *
  * @param[in] base           IPC基类指针
@@ -192,20 +207,21 @@ static bool wait_queue_is_empty(flyos_wait_queue_t *wq)
  * @retval true   有效对象
  * @retval false  无效对象（野指针或类型不匹配）
  */
-static inline bool ipc_object_valid(const flyos_ipc_base_t *base,
-                                    flyos_ipc_type_t expected_type)
+static inline bool ipc_object_valid(const flyos_ipc_base_t *base, flyos_ipc_type_t expected_type)
 {
 	if (unlikely(base == NULL)) {
 		return false;
 	}
 
 	if (unlikely(base->magic != FLYOS_IPC_MAGIC)) {
-		FLYOS_ASSERT(0);  /* 魔术数字错误：可能是野指针或内存损坏 */
+		/* 魔术数字错误：可能是野指针或内存损坏 */
+		FLYOS_ASSERT(0);
 		return false;
 	}
 
 	if (unlikely(base->type != expected_type)) {
-		FLYOS_ASSERT(0);  /* 类型错误：IPC对象类型不匹配 */
+		/* 类型错误：IPC对象类型不匹配 */
+		FLYOS_ASSERT(0);
 		return false;
 	}
 
@@ -217,17 +233,17 @@ static inline bool ipc_object_valid(const flyos_ipc_base_t *base,
  * @obj: IPC对象指针
  * @expected_type: 期望的对象类型
  *
- * @note: 检查IPC对象的魔术数字和类型标识，检查失败时直接返回FLYOS_INVALID。
+ * @note: 在进入临界区前检查，失败时直接返回FLYOS_INVALID。
  */
-#define IPC_CHECK_TYPE(obj, expected_type) \
-	do { \
-		if (unlikely(!ipc_object_valid(&(obj)->base, (expected_type)))) { \
-			return FLYOS_INVALID; \
-		} \
-	} while(0)
+#define IPC_CHECK_TYPE(obj, expected_type)                                                 \
+	do {                                                                                   \
+		if (unlikely((obj) == NULL || !ipc_object_valid(&(obj)->base, (expected_type)))) { \
+			return FLYOS_INVALID;                                                          \
+		}                                                                                  \
+	} while (0)
 
 /**
- * @brief   初始化IPC基类（静态内联函数）
+ * @brief 初始化IPC基类（静态内联函数）
  * @details 初始化IPC对象的公共字段：魔术数字、类型标识、标志位、等待队列。
  *          如果启用调试，记录创建位置。
  *
@@ -239,16 +255,13 @@ static inline bool ipc_object_valid(const flyos_ipc_base_t *base,
  *                      - FLYOS_IPC_FLAG_QUEUE_BUFFER_STATIC: 队列缓冲区静态（仅队列使用）
  * @param[in] name      对象名称（可选，取决于FLYOS_USE_IPC_NAME配置）
  *
- * @note    创建IPC对象时调用，flags用于delete时判断是否释放内存
+ * @note 创建IPC对象时调用，flags用于delete时判断是否释放内存
  */
-static inline void ipc_base_init(flyos_ipc_base_t *base,
-                                 flyos_ipc_type_t type,
-                                 flyos_u8_t flags,
-                                 const char *name)
+static inline void ipc_base_init(flyos_ipc_base_t *base, flyos_ipc_type_t type, flyos_u8_t flags, const char *name)
 {
-	base->magic = FLYOS_IPC_MAGIC;
-	base->type = type;
-	base->flags = flags;
+	base->magic     = FLYOS_IPC_MAGIC;
+	base->type      = type;
+	base->flags     = flags;
 	base->reserved1 = 0;
 	base->reserved2 = 0;
 
@@ -269,7 +282,7 @@ static inline void ipc_base_init(flyos_ipc_base_t *base,
 /*===========================================================================*/
 
 /**
- * @brief   阻塞当前任务到IPC对象的等待队列
+ * @brief 阻塞当前任务到IPC对象的等待队列
  * @details 将当前任务从就绪队列移除，设置为阻塞状态，加入等待队列，
  *          并根据timeout设置超时定时器。
  *
@@ -277,7 +290,7 @@ static inline void ipc_base_init(flyos_ipc_base_t *base,
  * @param[in] ipc_obj     IPC对象指针
  * @param[in] timeout     超时时间（tick）
  *
- * @note    临界区内调用，任务上下文
+ * @note 临界区内调用，任务上下文
  */
 static void ipc_block_current_task(flyos_wait_queue_t *wq, void *ipc_obj, flyos_tick_t timeout)
 {
@@ -287,10 +300,10 @@ static void ipc_block_current_task(flyos_wait_queue_t *wq, void *ipc_obj, flyos_
 	flyos_remove_ready_list(current);
 
 	/* 设置阻塞状态 */
-	current->state = FLYOS_TASK_BLOCK;
+	current->state        = FLYOS_TASK_BLOCK;
 	current->block_reason = FLYOS_BLOCK_IPC;
 	current->block_object = ipc_obj;
-	current->error_code = FLYOS_OK;
+	current->error_code   = FLYOS_OK;
 
 	/* 插入等待队列 */
 	wait_queue_insert(wq, current);
@@ -302,17 +315,17 @@ static void ipc_block_current_task(flyos_wait_queue_t *wq, void *ipc_obj, flyos_
 }
 
 /**
- * @brief   唤醒等待队列中的最高优先级任务
+ * @brief 唤醒等待队列中的最高优先级任务
  * @details 从等待队列移除最高优先级任务，取消其超时定时器，
  *          设置为就绪状态并加入就绪队列。
  *
  * @param[in,out] wq  等待队列指针
  *
- * @return  被唤醒的任务TCB，队列为空时返回NULL
+ * @return 被唤醒的任务TCB，队列为空时返回NULL
  *
- * @note    临界区内调用
+ * @note 临界区内调用
  */
-static flyos_tcb_t* ipc_wake_highest_task(flyos_wait_queue_t *wq)
+static flyos_tcb_t *ipc_wake_highest_task(flyos_wait_queue_t *wq)
 {
 	flyos_tcb_t *task = wait_queue_remove_highest(wq);
 
@@ -321,8 +334,8 @@ static flyos_tcb_t* ipc_wake_highest_task(flyos_wait_queue_t *wq)
 		flyos_delta_queue_remove(task);
 
 		/* 设置就绪状态 */
-		task->error_code = FLYOS_OK;
-		task->state = FLYOS_TASK_READY;
+		task->error_code   = FLYOS_OK;
+		task->state        = FLYOS_TASK_READY;
 		task->block_reason = FLYOS_BLOCK_NONE;
 		task->block_object = NULL;
 
@@ -331,6 +344,110 @@ static flyos_tcb_t* ipc_wake_highest_task(flyos_wait_queue_t *wq)
 	}
 
 	return task;
+}
+
+/**
+ * @brief 调整任务优先级及所属队列
+ *
+ * @details 先按旧优先级摘链，再以新优先级入队，并同步事件等待位图。
+ */
+static void task_change_priority(flyos_tcb_t *task, flyos_u8_t priority)
+{
+	flyos_wait_queue_t *wq = task->wait_queue;
+#if FLYOS_USE_EVENT
+	flyos_event_t *event = NULL;
+	if (wq != NULL && task->block_object != NULL) {
+		flyos_ipc_base_t *base = (flyos_ipc_base_t *)task->block_object;
+		if (base->type == FLYOS_IPC_TYPE_EVENT) {
+			event = (flyos_event_t *)task->block_object;
+		}
+	}
+#endif
+	if (wq != NULL) {
+		wait_queue_remove(wq, task);
+#if FLYOS_USE_EVENT
+		if (event != NULL) {
+			event_update_waiters(event, task->priority);
+		}
+#endif
+	} else if (task->state == FLYOS_TASK_READY) {
+		flyos_remove_ready_list(task);
+	}
+	task->priority = priority;
+	if (wq != NULL) {
+		wait_queue_insert(wq, task);
+#if FLYOS_USE_EVENT
+		if (event != NULL) {
+			event_update_waiters(event, task->priority);
+		}
+#endif
+	} else if (task->state == FLYOS_TASK_READY) {
+		flyos_insert_ready_list(task);
+	}
+}
+
+/**
+ * @brief 更新任务及等待链的有效优先级
+ *
+ * @details 根据基础优先级和持锁等待者重新计算，按配置向持锁者传播。
+ */
+static void task_update_priority(flyos_tcb_t *task)
+{
+	/* 等待链已在入队前排除环；链可逐段延长，不能截断升降优先级的传播。 */
+	while (task != NULL) {
+		flyos_u8_t priority = task->base_priority;
+#if FLYOS_USE_MUTEX && FLYOS_USE_PRIORITY_INHERIT
+		flyos_mutex_t *mutex = task->owned_mutexes;
+		while (mutex != NULL) {
+			mutex->original_priority  = task->base_priority;
+			mutex->inherited_priority = task->base_priority;
+			if (mutex->wait_queue.ready_bitmap != 0) {
+				flyos_u8_t waiting_priority = (flyos_u8_t)__builtin_ctz(mutex->wait_queue.ready_bitmap);
+				if (waiting_priority < mutex->inherited_priority) {
+					mutex->inherited_priority = waiting_priority;
+				}
+				if (waiting_priority < priority) {
+					priority = waiting_priority;
+				}
+			}
+			mutex = mutex->owner_next;
+		}
+#endif
+		if (priority == task->priority) {
+			break;
+		}
+		task_change_priority(task, priority);
+#if FLYOS_USE_MUTEX && FLYOS_USE_PRIORITY_INHERIT && FLYOS_PRIORITY_INHERIT_CHAIN
+		if (task->wait_queue == NULL || task->block_object == NULL) {
+			break;
+		}
+		flyos_ipc_base_t *base = (flyos_ipc_base_t *)task->block_object;
+		if (base->type != FLYOS_IPC_TYPE_MUTEX) {
+			break;
+		}
+		task = ((flyos_mutex_t *)task->block_object)->owner;
+#else
+		break;
+#endif
+	}
+}
+
+/**
+ * @brief 设置任务基础优先级并更新继承关系
+ */
+void flyos_ipc_set_task_priority(flyos_tcb_t *task, flyos_u8_t priority)
+{
+	task->base_priority = priority;
+	task_update_priority(task);
+#if FLYOS_USE_MUTEX && FLYOS_USE_PRIORITY_INHERIT && !FLYOS_PRIORITY_INHERIT_CHAIN
+	/* 关闭链式传播仍需维护直接持锁者，基础优先级变化不是二次继承。 */
+	if (task->wait_queue != NULL && task->block_object != NULL) {
+		flyos_ipc_base_t *base = (flyos_ipc_base_t *)task->block_object;
+		if (base->type == FLYOS_IPC_TYPE_MUTEX) {
+			task_update_priority(((flyos_mutex_t *)task->block_object)->owner);
+		}
+	}
+#endif
 }
 
 /*===========================================================================*/
@@ -395,13 +512,10 @@ static flyos_tcb_t* ipc_wake_highest_task(flyos_wait_queue_t *wq)
  *          - sem_buffer=NULL: 从堆中动态分配（需要FLYOS_USE_HEAP=1）
  *          - sem_buffer!=NULL: 使用用户提供的静态缓冲区
  */
-flyos_semaphore_t* flyos_semaphore_create(
-	flyos_semaphore_t *sem_buffer,
-	flyos_u32_t init_count,
-	flyos_u32_t max_count)
+flyos_semaphore_t *flyos_semaphore_create(flyos_semaphore_t *sem_buffer, flyos_u32_t init_count, flyos_u32_t max_count)
 {
 	flyos_semaphore_t *sem;
-	flyos_u8_t flags = 0;
+	flyos_u8_t         flags = 0;
 
 	/* 参数验证 */
 	if (unlikely(max_count == 0 || init_count > max_count)) {
@@ -417,7 +531,8 @@ flyos_semaphore_t* flyos_semaphore_create(
 #if FLYOS_USE_HEAP
 		sem = (flyos_semaphore_t *)flyos_mem_alloc(sizeof(flyos_semaphore_t));
 		if (sem == NULL) {
-			return NULL;  /* 内存分配失败 */
+			/* 内存分配失败 */
+			return NULL;
 		}
 #else
 		/* FLYOS_USE_HEAP=0时不支持动态创建 */
@@ -433,7 +548,7 @@ flyos_semaphore_t* flyos_semaphore_create(
 	wait_queue_init(&sem->wait_queue);
 
 	/* 初始化信号量特有字段 */
-	sem->count = init_count;
+	sem->count     = init_count;
 	sem->max_count = max_count;
 
 	return sem;
@@ -454,8 +569,8 @@ flyos_err_t flyos_semaphore_delete(flyos_semaphore_t *sem)
 		flyos_tcb_t *task = wait_queue_remove_highest(&sem->wait_queue);
 		if (task != NULL) {
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_ERROR;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_ERROR;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -479,7 +594,7 @@ flyos_err_t flyos_semaphore_delete(flyos_semaphore_t *sem)
 }
 
 /**
- * @brief   等待信号量
+ * @brief 等待信号量
  * @details 尝试获取信号量。如果可用则递减计数并返回成功；
  *          如果不可用，根据timeout参数决定是否阻塞等待。
  *
@@ -487,9 +602,9 @@ flyos_err_t flyos_semaphore_delete(flyos_semaphore_t *sem)
  * @param[in] timeout       超时时间（tick）
  * @param[in] from_isr      true=从ISR调用
  *
- * @return  FLYOS_OK=成功，FLYOS_TIMEOUT=超时，FLYOS_ERROR=ISR阻塞尝试
+ * @return FLYOS_OK=成功，FLYOS_TIMEOUT=超时，FLYOS_ERROR=ISR阻塞尝试
  *
- * @note    任务上下文或ISR（from_isr=true时）
+ * @note 任务上下文或ISR（from_isr=true时）
  */
 static flyos_err_t sem_wait_common(flyos_semaphore_t *sem, flyos_tick_t timeout, bool from_isr)
 {
@@ -535,15 +650,15 @@ static flyos_err_t sem_wait_common(flyos_semaphore_t *sem, flyos_tick_t timeout,
 }
 
 /**
- * @brief   发送信号量
+ * @brief 发送信号量
  * @details 释放信号量。如果有任务等待则唤醒最高优先级任务，否则递增计数。
  *
  * @param[in,out] sem       信号量句柄
  * @param[in] from_isr      true=从ISR调用
  *
- * @return  FLYOS_OK=成功，FLYOS_FULL=计数已达最大值
+ * @return FLYOS_OK=成功，FLYOS_FULL=计数已达最大值
  *
- * @note    任务上下文或ISR（from_isr=true时）
+ * @note 任务上下文或ISR（from_isr=true时）
  */
 static flyos_err_t sem_signal_common(flyos_semaphore_t *sem, bool from_isr)
 {
@@ -561,7 +676,8 @@ static flyos_err_t sem_signal_common(flyos_semaphore_t *sem, bool from_isr)
 		if (task != NULL) {
 			if (from_isr) {
 				IPC_EXIT_ISR();
-				flyos_port_yield(); /* ISR触发上下文切换 */
+				/* ISR触发上下文切换 */
+				flyos_port_yield();
 			} else {
 				IPC_EXIT();
 				flyos_scheduler();
@@ -625,7 +741,8 @@ flyos_u32_t flyos_semaphore_get_count(flyos_semaphore_t *sem)
 	return sem->count;
 }
 
-#endif /* FLYOS_USE_SEMAPHORE */
+/* FLYOS_USE_SEMAPHORE */
+#endif
 
 /*===========================================================================*/
 /* 互斥锁实现，支持链式优先级继承                                               */
@@ -677,7 +794,7 @@ flyos_u32_t flyos_semaphore_get_count(flyos_semaphore_t *sem)
  *
  * 5. 避免优先级反转（Priority Inversion Prevention）
  *    - 场景：低优先级任务持有锁，高优先级任务等待时自动提升低优先级任务
- *    - 原理：链式优先级继承协议（最大深度8层）
+ *    - 原理：沿无环等待链传播优先级变化；新增等待关系时检查下游深度。
  *    - 示例：
  *      // 低优先级任务L持有mutex
  *      // 高优先级任务H尝试获取mutex
@@ -687,7 +804,7 @@ flyos_u32_t flyos_semaphore_get_count(flyos_semaphore_t *sem)
  * ✅ 优势特性：
  *    - 支持优先级继承（避免优先级反转）
  *    - 支持递归锁定（同一任务可多次锁定）
- *    - 支持链式优先级继承（A→B→C最多8层）
+ *    - 支持链式优先级继承，已有等待链可逐段延长，优先级变化沿完整链传播。
  *    - 死锁检测（检测循环依赖）
  *    - 只有owner可以解锁（权限检查）
  *
@@ -699,127 +816,73 @@ flyos_u32_t flyos_semaphore_get_count(flyos_semaphore_t *sem)
  */
 
 /**
- * @brief   链式优先级继承
- * @details 实现链式优先级继承协议，处理A→B→C的复杂场景。
- *          当高优先级任务H等待低优先级任务L持有的锁时，L的优先级临时提升到H，
- *          避免优先级反转。如果L又被阻塞在任务M持有的锁上，继续传播优先级到M。
+ * @brief 检查互斥锁等待链
  *
- *          安全特性：
- *          - 类型检查：确保继承链中的对象都是mutex
- *          - 死锁检测：检查循环依赖（A→B→C→A）
- *          - 深度限制：最大继承深度为FLYOS_MAX_INHERIT_DEPTH
- *
- * @param[in,out] mutex         互斥锁
- * @param[in] new_priority      新优先级
- *
- * @return  FLYOS_OK=成功，FLYOS_EDEADLK=死锁检测
- *
- * @note    持有临界区锁
+ * @details 入队前检查循环依赖和传播深度，失败时不改变任务优先级。
  */
-static flyos_err_t mutex_priority_inherit_chain(flyos_mutex_t *mutex, flyos_u8_t new_priority)
+static flyos_err_t mutex_check_wait_chain(flyos_mutex_t *mutex, flyos_tcb_t *task)
 {
-#if FLYOS_PRIORITY_INHERIT_CHAIN
-	flyos_u32_t depth = 0;
-	flyos_tcb_t *visited[FLYOS_MAX_INHERIT_DEPTH] = {NULL};
-	flyos_mutex_t *current_mutex = mutex;
-
-	while (current_mutex != NULL && depth < FLYOS_MAX_INHERIT_DEPTH) {
-		/* 类型安全检查，确保是有效的mutex */
-		if (unlikely(!ipc_object_valid(&current_mutex->base, FLYOS_IPC_TYPE_MUTEX))) {
-			FLYOS_ASSERT(0);
-			return FLYOS_INVALID;
+	for (flyos_u32_t depth = 0; depth < FLYOS_MAX_INHERIT_DEPTH; depth++) {
+		flyos_tcb_t *owner = mutex->owner;
+		if (owner == NULL) {
+			return FLYOS_OK;
 		}
-
-		flyos_tcb_t *owner = current_mutex->owner;
-
-		if (owner == NULL || new_priority >= owner->priority) {
-			break;      /* 无需继承或优先级不够高 */
+		if (owner == task) {
+			return FLYOS_EDEADLK;
 		}
-
-		/* 循环检测，检查owner是否已被访问过 */
-		for (flyos_u32_t i = 0; i < depth; i++) {
-			if (visited[i] == owner) {
-				/* 检测到循环依赖：A→B→C→A */
-				FLYOS_ASSERT(0);  /* 触发断言，在调试时报告死锁 */
-				return FLYOS_EDEADLK;  /* 返回死锁错误码 */
-			}
+		if (owner->wait_queue == NULL || owner->block_object == NULL) {
+			return FLYOS_OK;
 		}
-
-		/* 记录当前访问的任务 */
-		visited[depth] = owner;
-
-		/* 提升owner优先级 */
-		if (owner->state == FLYOS_TASK_READY) {
-			flyos_remove_ready_list(owner);
-			owner->priority = new_priority;
-			flyos_insert_ready_list(owner);
-		} else {
-			/* 任务被阻塞，只更新优先级 */
-			owner->priority = new_priority;
+		flyos_ipc_base_t *base = (flyos_ipc_base_t *)owner->block_object;
+		if (base->type != FLYOS_IPC_TYPE_MUTEX) {
+			return FLYOS_OK;
 		}
-
-		/* 更新mutex的继承优先级 */
-		current_mutex->inherited_priority = new_priority;
-
-		/* 追踪链：owner是否被阻塞在其他mutex */
-		if (owner->state == FLYOS_TASK_BLOCK &&
-			owner->block_reason == FLYOS_BLOCK_IPC &&
-			owner->block_object != NULL) {
-
-			/* 类型安全检查：确保block_object是mutex */
-			flyos_ipc_base_t *base = (flyos_ipc_base_t *)owner->block_object;
-
-			/* 检查魔术数字和类型 */
-			if (base->magic == FLYOS_IPC_MAGIC &&
-				base->type == FLYOS_IPC_TYPE_MUTEX) {
-				current_mutex = (flyos_mutex_t *)owner->block_object;
-			} else {
-				/* 阻塞在非mutex对象（信号量/队列/事件），终止继承链 */
-				break;
-			}
-		} else {
-			break;
-		}
-
-		depth++;
+		mutex = (flyos_mutex_t *)owner->block_object;
 	}
-
-	/* 检测继承链过长 */
-	if (unlikely(depth >= FLYOS_MAX_INHERIT_DEPTH)) {
-		FLYOS_ASSERT(0);
-		return FLYOS_ERROR;
-	}
-
-	return FLYOS_OK;
-#else
-	/* 单层优先级继承 */
-	if (mutex->owner != NULL && new_priority < mutex->owner->priority) {
-		flyos_remove_ready_list(mutex->owner);
-		mutex->owner->priority = new_priority;
-		flyos_insert_ready_list(mutex->owner);
-	}
-	return FLYOS_OK;
-#endif
+	return FLYOS_ERROR;
 }
 
 /**
- * @brief   恢复互斥锁持有者的原始优先级
- * @details 在释放互斥锁时调用，将owner的优先级恢复到original_priority。
- *          如果优先级被提升过，需要从就绪队列移除并重新插入。
+ * @brief 将互斥锁加入任务持锁链
  *
- * @param[in,out] mutex  互斥锁句柄
- *
- * @note    临界区内调用
+ * @details 同时建立所有者、嵌套计数和优先级记录。
  */
-static void mutex_priority_restore(flyos_mutex_t *mutex)
+static void mutex_owner_add(flyos_mutex_t *mutex, flyos_tcb_t *owner)
+{
+	mutex->owner              = owner;
+	mutex->owner_next         = owner->owned_mutexes;
+	owner->owned_mutexes      = mutex;
+	mutex->nest_count         = 1;
+	mutex->original_priority  = owner->base_priority;
+	mutex->inherited_priority = owner->priority;
+}
+
+/**
+ * @brief 将互斥锁从任务持锁链移除
+ */
+static void mutex_owner_remove(flyos_mutex_t *mutex)
 {
 	flyos_tcb_t *owner = mutex->owner;
-
-	if (owner != NULL && owner->priority != mutex->original_priority) {
-		flyos_remove_ready_list(owner);
-		owner->priority = mutex->original_priority;
-		flyos_insert_ready_list(owner);
+	if (owner == NULL) {
+		return;
 	}
+
+	flyos_mutex_t *current  = owner->owned_mutexes;
+	flyos_mutex_t *previous = NULL;
+	while (current != NULL && current != mutex) {
+		previous = current;
+		current  = current->owner_next;
+	}
+	if (current != NULL) {
+		if (previous == NULL) {
+			owner->owned_mutexes = mutex->owner_next;
+		} else {
+			previous->owner_next = mutex->owner_next;
+		}
+	}
+	mutex->owner      = NULL;
+	mutex->owner_next = NULL;
+	mutex->nest_count = 0;
 }
 
 /**
@@ -828,10 +891,10 @@ static void mutex_priority_restore(flyos_mutex_t *mutex)
  *          - mutex_buffer=NULL: 从堆中动态分配（需要FLYOS_USE_HEAP=1）
  *          - mutex_buffer!=NULL: 使用用户提供的静态缓冲区
  */
-flyos_mutex_t* flyos_mutex_create(flyos_mutex_t *mutex_buffer)
+flyos_mutex_t *flyos_mutex_create(flyos_mutex_t *mutex_buffer)
 {
 	flyos_mutex_t *mutex;
-	flyos_u8_t flags = 0;
+	flyos_u8_t     flags = 0;
 
 	if (mutex_buffer != NULL) {
 		flags = FLYOS_IPC_FLAG_STATIC;
@@ -842,7 +905,8 @@ flyos_mutex_t* flyos_mutex_create(flyos_mutex_t *mutex_buffer)
 #if FLYOS_USE_HEAP
 		mutex = (flyos_mutex_t *)flyos_mem_alloc(sizeof(flyos_mutex_t));
 		if (mutex == NULL) {
-			return NULL;  /* 内存分配失败 */
+			/* 内存分配失败 */
+			return NULL;
 		}
 #else
 		/* FLYOS_USE_HEAP=0时不支持动态创建 */
@@ -858,10 +922,11 @@ flyos_mutex_t* flyos_mutex_create(flyos_mutex_t *mutex_buffer)
 	wait_queue_init(&mutex->wait_queue);
 
 	/* 初始化互斥锁特有字段 */
-	mutex->owner = NULL;
-	mutex->original_priority = 0;
+	mutex->owner              = NULL;
+	mutex->owner_next         = NULL;
+	mutex->original_priority  = 0;
 	mutex->inherited_priority = 0;
-	mutex->nest_count = 0;
+	mutex->nest_count         = 0;
 
 	return mutex;
 }
@@ -876,16 +941,18 @@ flyos_err_t flyos_mutex_delete(flyos_mutex_t *mutex)
 	flyos_base_t level;
 	IPC_ENTER(mutex, FLYOS_INVALID);
 
-	/* 恢复owner优先级 */
-	mutex_priority_restore(mutex);
+	/* 先退出持锁链，再根据其余锁重算 owner 的优先级。 */
+	flyos_tcb_t *owner = mutex->owner;
+	mutex_owner_remove(mutex);
+	task_update_priority(owner);
 
 	/* 唤醒所有等待任务 */
 	while (!wait_queue_is_empty(&mutex->wait_queue)) {
 		flyos_tcb_t *task = wait_queue_remove_highest(&mutex->wait_queue);
 		if (task != NULL) {
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_ERROR;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_ERROR;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -920,10 +987,7 @@ flyos_err_t flyos_mutex_lock(flyos_mutex_t *mutex, flyos_tick_t timeout)
 
 	if (mutex->owner == NULL) {
 		/* 互斥锁空闲 */
-		mutex->owner = current;
-		mutex->nest_count = 1;
-		mutex->original_priority = current->priority;
-		mutex->inherited_priority = current->priority;
+		mutex_owner_add(mutex, current);
 		IPC_EXIT();
 		return FLYOS_OK;
 	}
@@ -946,15 +1010,15 @@ flyos_err_t flyos_mutex_lock(flyos_mutex_t *mutex, flyos_tick_t timeout)
 		return FLYOS_BUSY;
 	}
 
-	/* 优先级继承 */
-#if FLYOS_USE_PRIORITY_INHERIT
-	if (current->priority < mutex->owner->priority) {
-		mutex_priority_inherit_chain(mutex, current->priority);
+	flyos_err_t status = mutex_check_wait_chain(mutex, current);
+	if (status != FLYOS_OK) {
+		IPC_EXIT();
+		return status;
 	}
-#endif
 
 	/* 阻塞当前任务 */
 	ipc_block_current_task(&mutex->wait_queue, mutex, timeout);
+	task_update_priority(mutex->owner);
 
 	IPC_EXIT();
 	flyos_scheduler();
@@ -984,12 +1048,8 @@ flyos_err_t flyos_mutex_unlock(flyos_mutex_t *mutex)
 	}
 #endif
 
-	/* 恢复优先级 */
-#if FLYOS_USE_PRIORITY_INHERIT
-	mutex_priority_restore(mutex);
-#endif
-
-	mutex->owner = NULL;
+	mutex_owner_remove(mutex);
+	task_update_priority(current);
 
 	/* 唤醒下一个等待者 */
 	if (!wait_queue_is_empty(&mutex->wait_queue)) {
@@ -997,10 +1057,8 @@ flyos_err_t flyos_mutex_unlock(flyos_mutex_t *mutex)
 
 		if (task != NULL) {
 			/* 新owner接管mutex */
-			mutex->owner = task;
-			mutex->nest_count = 1;
-			mutex->original_priority = task->priority;
-			mutex->inherited_priority = task->priority;
+			mutex_owner_add(mutex, task);
+			task_update_priority(task);
 
 			IPC_EXIT();
 			flyos_scheduler();
@@ -1009,13 +1067,15 @@ flyos_err_t flyos_mutex_unlock(flyos_mutex_t *mutex)
 	}
 
 	IPC_EXIT();
+	/* 即使没有等待者，降低 owner 优先级后也可能需要调度。 */
+	flyos_scheduler();
 	return FLYOS_OK;
 }
 
 /**
  * @brief 获取互斥锁owner
  */
-flyos_tcb_t* flyos_mutex_get_owner(flyos_mutex_t *mutex)
+flyos_tcb_t *flyos_mutex_get_owner(flyos_mutex_t *mutex)
 {
 	if (mutex == NULL) {
 		return NULL;
@@ -1023,7 +1083,8 @@ flyos_tcb_t* flyos_mutex_get_owner(flyos_mutex_t *mutex)
 	return mutex->owner;
 }
 
-#endif /* FLYOS_USE_MUTEX */
+/* FLYOS_USE_MUTEX */
+#endif
 
 /*===========================================================================*/
 /* 消息队列实现                                                              */
@@ -1143,14 +1204,11 @@ flyos_tcb_t* flyos_mutex_get_owner(flyos_mutex_t *mutex)
  *          - 两者都非NULL: 使用用户提供的静态缓冲区
  *          注意：不支持混合模式（一个静态一个动态）
  */
-flyos_queue_t* flyos_queue_create(
-	flyos_queue_t *queue_buffer,
-	void *item_buffer,
-	flyos_u32_t item_size,
-	flyos_u32_t max_items)
+flyos_queue_t *
+flyos_queue_create(flyos_queue_t *queue_buffer, void *item_buffer, flyos_u32_t item_size, flyos_u32_t max_items)
 {
 	flyos_queue_t *queue;
-	flyos_u8_t flags = 0;
+	flyos_u8_t     flags = 0;
 
 	/* 参数验证 */
 	if (unlikely(item_size == 0 || max_items == 0)) {
@@ -1169,13 +1227,16 @@ flyos_queue_t* flyos_queue_create(
 #if FLYOS_USE_HEAP
 		queue = (flyos_queue_t *)flyos_mem_alloc(sizeof(flyos_queue_t));
 		if (queue == NULL) {
-			return NULL;  /* 控制块分配失败 */
+			/* 控制块分配失败 */
+			return NULL;
 		}
 
 		queue->buffer = flyos_mem_alloc(item_size * max_items);
 		if (queue->buffer == NULL) {
-			flyos_mem_free(queue);  /* 释放控制块 */
-			return NULL;  /* 缓冲区分配失败 */
+			/* 释放控制块 */
+			flyos_mem_free(queue);
+			/* 缓冲区分配失败 */
+			return NULL;
 		}
 #else
 		/* FLYOS_USE_HEAP=0时不支持动态创建 */
@@ -1183,7 +1244,7 @@ flyos_queue_t* flyos_queue_create(
 #endif
 	} else {
 		/* 静态创建：使用用户提供的缓冲区 */
-		queue = queue_buffer;
+		queue         = queue_buffer;
 		queue->buffer = item_buffer;
 	}
 
@@ -1195,10 +1256,10 @@ flyos_queue_t* flyos_queue_create(
 	wait_queue_init(&queue->recv_queue);
 
 	/* 初始化队列字段 */
-	queue->item_size = item_size;
-	queue->max_items = max_items;
-	queue->item_count = 0;
-	queue->read_index = 0;
+	queue->item_size   = item_size;
+	queue->max_items   = max_items;
+	queue->item_count  = 0;
+	queue->read_index  = 0;
 	queue->write_index = 0;
 
 	return queue;
@@ -1219,8 +1280,8 @@ flyos_err_t flyos_queue_delete(flyos_queue_t *queue)
 		flyos_tcb_t *task = wait_queue_remove_highest(&queue->send_queue);
 		if (task != NULL) {
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_ERROR;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_ERROR;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -1232,8 +1293,8 @@ flyos_err_t flyos_queue_delete(flyos_queue_t *queue)
 		flyos_tcb_t *task = wait_queue_remove_highest(&queue->recv_queue);
 		if (task != NULL) {
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_ERROR;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_ERROR;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -1262,7 +1323,7 @@ flyos_err_t flyos_queue_delete(flyos_queue_t *queue)
 }
 
 /**
- * @brief   发送数据到队列
+ * @brief 发送数据到队列
  * @details 尝试将数据复制到队列。如果有接收者等待，直接传递给接收者；
  *          否则将数据复制到队列缓冲区。队列满时根据timeout决定是否阻塞。
  *
@@ -1271,13 +1332,12 @@ flyos_err_t flyos_queue_delete(flyos_queue_t *queue)
  * @param[in] timeout       超时时间（tick）
  * @param[in] from_isr      true=从ISR调用
  *
- * @return  FLYOS_OK=成功，FLYOS_FULL=队列满，FLYOS_TIMEOUT=超时，
+ * @return FLYOS_OK=成功，FLYOS_FULL=队列满，FLYOS_TIMEOUT=超时，
  *          FLYOS_INVALID=无效参数，FLYOS_ERROR=ISR阻塞尝试
  *
- * @note    任务上下文或ISR（from_isr=true时）
+ * @note 任务上下文或ISR（from_isr=true时）
  */
-static flyos_err_t queue_send_common(flyos_queue_t *queue, const void *item,
-									 flyos_tick_t timeout, bool from_isr)
+static flyos_err_t queue_send_common(flyos_queue_t *queue, const void *item, flyos_tick_t timeout, bool from_isr)
 {
 	if (item == NULL) {
 		return FLYOS_INVALID;
@@ -1301,8 +1361,8 @@ static flyos_err_t queue_send_common(flyos_queue_t *queue, const void *item,
 			memcpy(task->user_data, item, queue->item_size);
 
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_OK;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_OK;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -1332,10 +1392,11 @@ static flyos_err_t queue_send_common(flyos_queue_t *queue, const void *item,
 		/* 阻塞发送者 */
 		flyos_tcb_t *current = flyos_task_get_current();
 		flyos_remove_ready_list(current);
-		current->state = FLYOS_TASK_BLOCK;
+		current->state        = FLYOS_TASK_BLOCK;
 		current->block_reason = FLYOS_BLOCK_IPC;
 		current->block_object = queue;
-		current->user_data = (void *)item; /* 保存发送数据指针 */
+		/* 保存发送数据指针 */
+		current->user_data  = (void *)item;
 		current->error_code = FLYOS_OK;
 
 		wait_queue_insert(&queue->send_queue, current);
@@ -1403,10 +1464,11 @@ flyos_err_t flyos_queue_receive(flyos_queue_t *queue, void *item, flyos_tick_t t
 		/* 阻塞接收者 */
 		flyos_tcb_t *current = flyos_task_get_current();
 		flyos_remove_ready_list(current);
-		current->state = FLYOS_TASK_BLOCK;
+		current->state        = FLYOS_TASK_BLOCK;
 		current->block_reason = FLYOS_BLOCK_IPC;
 		current->block_object = queue;
-		current->user_data = item; /* 保存接收缓冲区 */
+		/* 保存接收缓冲区 */
+		current->user_data  = item;
 		current->error_code = FLYOS_OK;
 
 		wait_queue_insert(&queue->recv_queue, current);
@@ -1439,8 +1501,8 @@ flyos_err_t flyos_queue_receive(flyos_queue_t *queue, void *item, flyos_tick_t t
 			queue->item_count++;
 
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_OK;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_OK;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -1477,7 +1539,8 @@ flyos_u32_t flyos_queue_get_space(flyos_queue_t *queue)
 	return queue->max_items - queue->item_count;
 }
 
-#endif /* FLYOS_USE_QUEUE */
+/* FLYOS_USE_QUEUE */
+#endif
 
 /*===========================================================================*/
 /* 事件标志实现                                                              */
@@ -1639,13 +1702,14 @@ flyos_u32_t flyos_queue_get_space(flyos_queue_t *queue)
  *          - event_buffer=NULL: 从堆中动态分配（需要FLYOS_USE_HEAP=1）
  *          - event_buffer!=NULL: 使用用户提供的静态缓冲区
  */
-flyos_event_t* flyos_event_create(flyos_event_t *event_buffer)
+flyos_event_t *flyos_event_create(flyos_event_t *event_buffer)
 {
 	flyos_event_t *event;
-	flyos_u8_t obj_flags = 0;
+	flyos_u8_t     obj_flags = 0;
 
 	if (event_buffer != NULL) {
-		obj_flags = FLYOS_IPC_FLAG_STATIC;  /* 静态对象 */
+		/* 静态对象 */
+		obj_flags = FLYOS_IPC_FLAG_STATIC;
 	}
 
 	if (event_buffer == NULL) {
@@ -1653,7 +1717,8 @@ flyos_event_t* flyos_event_create(flyos_event_t *event_buffer)
 #if FLYOS_USE_HEAP
 		event = (flyos_event_t *)flyos_mem_alloc(sizeof(flyos_event_t));
 		if (event == NULL) {
-			return NULL;  /* 内存分配失败 */
+			/* 内存分配失败 */
+			return NULL;
 		}
 #else
 		/* FLYOS_USE_HEAP=0时不支持动态创建 */
@@ -1669,7 +1734,8 @@ flyos_event_t* flyos_event_create(flyos_event_t *event_buffer)
 	wait_queue_init(&event->wait_queue);
 
 	/* 初始化事件标志字段（event->flags是事件标志位，32个事件位） */
-	event->flags = 0;  /* 所有事件位初始为0 */
+	/* 所有事件位初始为0 */
+	event->flags = 0;
 	memset(event->flag_waiters, 0, sizeof(event->flag_waiters));
 
 	return event;
@@ -1691,8 +1757,8 @@ flyos_err_t flyos_event_delete(flyos_event_t *event)
 		if (task != NULL) {
 			flyos_delta_queue_remove(task);
 
-			task->error_code = FLYOS_ERROR;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_ERROR;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -1716,13 +1782,37 @@ flyos_err_t flyos_event_delete(flyos_event_t *event)
 }
 
 /**
+ * @brief 更新指定优先级的事件等待位图
+ *
+ * @details 根据剩余等待者重建，保留同优先级其他任务的等待关系。
+ */
+static void event_update_waiters(flyos_event_t *event, flyos_u8_t priority)
+{
+	flyos_u32_t  flags = 0;
+	flyos_tcb_t *task  = event->wait_queue.prio_list[priority];
+
+	/* 同优先级可能还有其他等待者，不能按单个任务直接清除位图。 */
+	while (task != NULL) {
+		flags |= (flyos_u32_t)(uintptr_t)task->user_data & 0xFFFF;
+		task = task->rdy_wait_link.next;
+	}
+	for (flyos_u8_t i = 0; i < 32; i++) {
+		if (flags & (1UL << i)) {
+			event->flag_waiters[i] |= (1UL << priority);
+		} else {
+			event->flag_waiters[i] &= ~(1UL << priority);
+		}
+	}
+}
+
+/**
  * @brief 设置事件标志
  */
 flyos_err_t flyos_event_set(flyos_event_t *event, flyos_u32_t flags)
 {
+	IPC_CHECK_TYPE(event, FLYOS_IPC_TYPE_EVENT);
 	flyos_base_t level;
 	IPC_ENTER(event, FLYOS_INVALID);
-	IPC_CHECK_TYPE(event, FLYOS_IPC_TYPE_EVENT);
 
 	event->flags |= flags;
 
@@ -1739,7 +1829,7 @@ flyos_err_t flyos_event_set(flyos_event_t *event, flyos_u32_t flags)
 		if (waiter_prio_bitmap != 0) {
 			/* 遍历等待该标志的各优先级任务 */
 			while (waiter_prio_bitmap != 0) {
-				flyos_u8_t prio = __builtin_ctz(waiter_prio_bitmap);
+				flyos_u8_t   prio = __builtin_ctz(waiter_prio_bitmap);
 				flyos_tcb_t *task = event->wait_queue.prio_list[prio];
 				flyos_tcb_t *next;
 
@@ -1747,9 +1837,8 @@ flyos_err_t flyos_event_set(flyos_event_t *event, flyos_u32_t flags)
 				while (task != NULL) {
 					next = task->rdy_wait_link.next;
 
-					flyos_u32_t wait_flags = (flyos_u32_t)task->user_data & 0xFFFF;
-					flyos_event_wait_mode_t mode =
-						(flyos_event_wait_mode_t)((flyos_u32_t)task->user_data >> 16);
+					flyos_u32_t             wait_flags = (flyos_u32_t)(uintptr_t)task->user_data & 0xFFFF;
+					flyos_event_wait_mode_t mode       = (flyos_event_wait_mode_t)((uintptr_t)task->user_data >> 16);
 
 					bool wakeup = false;
 
@@ -1770,12 +1859,10 @@ flyos_err_t flyos_event_set(flyos_event_t *event, flyos_u32_t flags)
 						/* 从等待队列移除 */
 						wait_queue_remove(&event->wait_queue, task);
 
-						/* 更新位图索引：清除任务等待的所有标志位 */
-						for (flyos_u8_t i = 0; i < 32; i++) {
-							if (wait_flags & (1UL << i)) {
-								event->flag_waiters[i] &= ~(1UL << task->priority);
-							}
-						}
+						event_update_waiters(event, task->priority);
+
+						/* 保存本次唤醒的结果，任务恢复时不再读取可变的事件对象。 */
+						task->user_data = (void *)(uintptr_t)(event->flags & wait_flags);
 
 						/* 清除标志（如果需要）*/
 						if (mode & FLYOS_EVENT_CLEAR_ON_EXIT) {
@@ -1784,8 +1871,8 @@ flyos_err_t flyos_event_set(flyos_event_t *event, flyos_u32_t flags)
 
 						/* 唤醒任务 */
 						flyos_delta_queue_remove(task);
-						task->error_code = FLYOS_OK;
-						task->state = FLYOS_TASK_READY;
+						task->error_code   = FLYOS_OK;
+						task->state        = FLYOS_TASK_READY;
 						task->block_reason = FLYOS_BLOCK_NONE;
 						task->block_object = NULL;
 						flyos_insert_ready_list(task);
@@ -1826,9 +1913,11 @@ flyos_err_t flyos_event_clear(flyos_event_t *event, flyos_u32_t flags)
 /**
  * @brief 等待事件标志
  */
-flyos_err_t flyos_event_wait(flyos_event_t *event, flyos_u32_t flags,
-							 flyos_event_wait_mode_t mode, flyos_tick_t timeout,
-							 flyos_u32_t *result_flags)
+flyos_err_t flyos_event_wait(flyos_event_t          *event,
+                             flyos_u32_t             flags,
+                             flyos_event_wait_mode_t mode,
+                             flyos_tick_t            timeout,
+                             flyos_u32_t            *result_flags)
 {
 	if (unlikely(flags > 0xFFFF)) {
 		return FLYOS_INVALID;
@@ -1870,11 +1959,11 @@ flyos_err_t flyos_event_wait(flyos_event_t *event, flyos_u32_t flags,
 	/* 阻塞任务 */
 	flyos_tcb_t *current = flyos_task_get_current();
 	flyos_remove_ready_list(current);
-	current->state = FLYOS_TASK_BLOCK;
+	current->state        = FLYOS_TASK_BLOCK;
 	current->block_reason = FLYOS_BLOCK_IPC;
 	current->block_object = event;
-	current->user_data = (void *)((flags & 0xFFFF) | ((flyos_u32_t)mode << 16));
-	current->error_code = FLYOS_OK;
+	current->user_data    = (void *)(uintptr_t)((flags & 0xFFFF) | ((flyos_u32_t)mode << 16));
+	current->error_code   = FLYOS_OK;
 
 	/* 更新位图索引：记录任务等待的标志位 */
 	for (flyos_u8_t i = 0; i < 32; i++) {
@@ -1893,9 +1982,7 @@ flyos_err_t flyos_event_wait(flyos_event_t *event, flyos_u32_t flags,
 	flyos_scheduler();
 
 	if (current->error_code == FLYOS_OK && result_flags != NULL) {
-		flyos_base_t level2 = flyos_enter_critical();
-		*result_flags = event->flags & flags;
-		flyos_exit_critical(level2);
+		*result_flags = (flyos_u32_t)(uintptr_t)current->user_data;
 	}
 
 	return current->error_code;
@@ -1912,7 +1999,8 @@ flyos_u32_t flyos_event_get_flags(flyos_event_t *event)
 	return event->flags;
 }
 
-#endif /* FLYOS_USE_EVENT */
+/* FLYOS_USE_EVENT */
+#endif
 
 /*===========================================================================*/
 /* 邮箱（Mailbox） - 轻量级单消息传递                                          */
@@ -2150,10 +2238,10 @@ flyos_u32_t flyos_event_get_flags(flyos_event_t *event)
  *          - mbox_buffer=NULL: 从堆中动态分配（需要FLYOS_USE_HEAP=1）
  *          - mbox_buffer!=NULL: 使用用户提供的静态缓冲区
  */
-flyos_mailbox_t* flyos_mailbox_create(flyos_mailbox_t *mbox_buffer)
+flyos_mailbox_t *flyos_mailbox_create(flyos_mailbox_t *mbox_buffer)
 {
 	flyos_mailbox_t *mbox;
-	flyos_u8_t flags = 0;
+	flyos_u8_t       flags = 0;
 
 	if (mbox_buffer != NULL) {
 		flags = FLYOS_IPC_FLAG_STATIC;
@@ -2164,7 +2252,8 @@ flyos_mailbox_t* flyos_mailbox_create(flyos_mailbox_t *mbox_buffer)
 #if FLYOS_USE_HEAP
 		mbox = (flyos_mailbox_t *)flyos_mem_alloc(sizeof(flyos_mailbox_t));
 		if (mbox == NULL) {
-			return NULL;  /* 内存分配失败 */
+			/* 内存分配失败 */
+			return NULL;
 		}
 #else
 		/* FLYOS_USE_HEAP=0时不支持动态创建 */
@@ -2184,7 +2273,7 @@ flyos_mailbox_t* flyos_mailbox_create(flyos_mailbox_t *mbox_buffer)
 
 	/* 初始化邮箱字段 */
 	mbox->message = NULL;
-	mbox->full = false;
+	mbox->full    = false;
 
 	return mbox;
 }
@@ -2196,17 +2285,17 @@ flyos_mailbox_t* flyos_mailbox_create(flyos_mailbox_t *mbox_buffer)
  */
 flyos_err_t flyos_mailbox_delete(flyos_mailbox_t *mbox)
 {
+	IPC_CHECK_TYPE(mbox, FLYOS_IPC_TYPE_MAILBOX);
 	flyos_base_t level;
 	IPC_ENTER(mbox, FLYOS_INVALID);
-	IPC_CHECK_TYPE(mbox, FLYOS_IPC_TYPE_MAILBOX);
 
 	/* 唤醒所有发送等待者 */
 	while (!wait_queue_is_empty(&mbox->send_queue)) {
 		flyos_tcb_t *task = wait_queue_remove_highest(&mbox->send_queue);
 		if (task != NULL) {
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_ERROR;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_ERROR;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -2218,8 +2307,8 @@ flyos_err_t flyos_mailbox_delete(flyos_mailbox_t *mbox)
 		flyos_tcb_t *task = wait_queue_remove_highest(&mbox->recv_queue);
 		if (task != NULL) {
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_ERROR;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_ERROR;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -2243,7 +2332,7 @@ flyos_err_t flyos_mailbox_delete(flyos_mailbox_t *mbox)
 }
 
 /**
- * @brief   发送消息到邮箱
+ * @brief 发送消息到邮箱
  * @details 尝试将消息指针发送到邮箱。如果有接收者等待则直接传递；
  *          否则将指针存储到邮箱。邮箱满时根据timeout决定是否阻塞。
  *          采用零拷贝方式，只传递指针不复制数据。
@@ -2253,18 +2342,19 @@ flyos_err_t flyos_mailbox_delete(flyos_mailbox_t *mbox)
  * @param[in] timeout       超时时间（tick）
  * @param[in] from_isr      true=从ISR调用
  *
- * @return  FLYOS_OK=成功，FLYOS_FULL=邮箱满，FLYOS_TIMEOUT=超时，
+ * @return FLYOS_OK=成功，FLYOS_FULL=邮箱满，FLYOS_TIMEOUT=超时，
  *          FLYOS_ERROR=ISR阻塞尝试
  *
- * @note    任务上下文或ISR（from_isr=true时）
+ * @note 任务上下文或ISR（from_isr=true时）
  */
-static flyos_err_t mailbox_send_common(flyos_mailbox_t *mbox, void *msg,
-                                       flyos_tick_t timeout, bool from_isr)
+static flyos_err_t mailbox_send_common(flyos_mailbox_t *mbox, void *msg, flyos_tick_t timeout, bool from_isr)
 {
 	if (unlikely(from_isr && timeout != FLYOS_NO_WAIT)) {
-		return FLYOS_ERROR;  /* ISR不允许阻塞 */
+		/* ISR不允许阻塞 */
+		return FLYOS_ERROR;
 	}
 
+	IPC_CHECK_TYPE(mbox, FLYOS_IPC_TYPE_MAILBOX);
 	flyos_base_t level;
 	if (from_isr) {
 		IPC_ENTER_ISR(mbox, FLYOS_INVALID);
@@ -2272,19 +2362,17 @@ static flyos_err_t mailbox_send_common(flyos_mailbox_t *mbox, void *msg,
 		IPC_ENTER(mbox, FLYOS_INVALID);
 	}
 
-	IPC_CHECK_TYPE(mbox, FLYOS_IPC_TYPE_MAILBOX);
-
 	/* 直接将信息传递给等待的接收者*/
 	if (likely(!wait_queue_is_empty(&mbox->recv_queue) && !mbox->full)) {
 		flyos_tcb_t *task = wait_queue_remove_highest(&mbox->recv_queue);
 		if (task != NULL) {
 			/* 将消息指针写入接收者缓冲区 */
 			void **recv_ptr = (void **)task->user_data;
-			*recv_ptr = msg;
+			*recv_ptr       = msg;
 
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_OK;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_OK;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -2314,11 +2402,11 @@ static flyos_err_t mailbox_send_common(flyos_mailbox_t *mbox, void *msg,
 		/* 阻塞发送者 */
 		flyos_tcb_t *current = flyos_task_get_current();
 		flyos_remove_ready_list(current);
-		current->state = FLYOS_TASK_BLOCK;
+		current->state        = FLYOS_TASK_BLOCK;
 		current->block_reason = FLYOS_BLOCK_IPC;
 		current->block_object = mbox;
-		current->user_data = msg;
-		current->error_code = FLYOS_OK;
+		current->user_data    = msg;
+		current->error_code   = FLYOS_OK;
 
 		wait_queue_insert(&mbox->send_queue, current);
 
@@ -2333,7 +2421,7 @@ static flyos_err_t mailbox_send_common(flyos_mailbox_t *mbox, void *msg,
 
 	/* 邮箱空闲，存储消息指针 */
 	mbox->message = msg;
-	mbox->full = true;
+	mbox->full    = true;
 
 	if (from_isr) {
 		IPC_EXIT_ISR();
@@ -2346,8 +2434,7 @@ static flyos_err_t mailbox_send_common(flyos_mailbox_t *mbox, void *msg,
 /**
  * @brief 发送消息到邮箱
  */
-flyos_err_t flyos_mailbox_send(flyos_mailbox_t *mbox, void *msg,
-                               flyos_tick_t timeout)
+flyos_err_t flyos_mailbox_send(flyos_mailbox_t *mbox, void *msg, flyos_tick_t timeout)
 {
 	return mailbox_send_common(mbox, msg, timeout, false);
 }
@@ -2363,12 +2450,11 @@ flyos_err_t flyos_mailbox_send_from_isr(flyos_mailbox_t *mbox, void *msg)
 /**
  * @brief 从邮箱接收消息
  */
-flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg,
-                                  flyos_tick_t timeout)
+flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg, flyos_tick_t timeout)
 {
+	IPC_CHECK_TYPE(mbox, FLYOS_IPC_TYPE_MAILBOX);
 	flyos_base_t level;
 	IPC_ENTER(mbox, FLYOS_INVALID);
-	IPC_CHECK_TYPE(mbox, FLYOS_IPC_TYPE_MAILBOX);
 
 	if (unlikely(msg == NULL)) {
 		IPC_EXIT();
@@ -2385,10 +2471,11 @@ flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg,
 		/* 阻塞接收者 */
 		flyos_tcb_t *current = flyos_task_get_current();
 		flyos_remove_ready_list(current);
-		current->state = FLYOS_TASK_BLOCK;
+		current->state        = FLYOS_TASK_BLOCK;
 		current->block_reason = FLYOS_BLOCK_IPC;
 		current->block_object = mbox;
-		current->user_data = (void *)msg;  /* 保存接收缓冲区指针 */
+		/* 保存接收缓冲区指针 */
+		current->user_data  = (void *)msg;
 		current->error_code = FLYOS_OK;
 
 		wait_queue_insert(&mbox->recv_queue, current);
@@ -2403,9 +2490,9 @@ flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg,
 	}
 
 	/* 从邮箱读取消息指针 */
-	*msg = mbox->message;
+	*msg          = mbox->message;
 	mbox->message = NULL;
-	mbox->full = false;
+	mbox->full    = false;
 
 	/* 唤醒等待的发送者 */
 	if (!wait_queue_is_empty(&mbox->send_queue)) {
@@ -2413,11 +2500,11 @@ flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg,
 		if (task != NULL) {
 			/* 将发送者的消息指针存入邮箱 */
 			mbox->message = task->user_data;
-			mbox->full = true;
+			mbox->full    = true;
 
 			flyos_delta_queue_remove(task);
-			task->error_code = FLYOS_OK;
-			task->state = FLYOS_TASK_READY;
+			task->error_code   = FLYOS_OK;
+			task->state        = FLYOS_TASK_READY;
 			task->block_reason = FLYOS_BLOCK_NONE;
 			task->block_object = NULL;
 			flyos_insert_ready_list(task);
@@ -2432,14 +2519,15 @@ flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg,
 	return FLYOS_OK;
 }
 
-#endif /* FLYOS_USE_MAILBOX */
+/* FLYOS_USE_MAILBOX */
+#endif
 
 /*===========================================================================*/
 /* 内部函数 - 超时处理                                                        */
 /*===========================================================================*/
 
 /**
- * @brief   从IPC等待队列移除任务
+ * @brief 从IPC等待队列移除任务
  * @details 当任务等待IPC对象超时时，由内核调用此函数从等待队列移除任务。
  *
  *          处理所有IPC类型：
@@ -2451,7 +2539,7 @@ flyos_err_t flyos_mailbox_receive(flyos_mailbox_t *mbox, void **msg,
  *
  * @param[in,out] task  要移除的任务
  *
- * @note    持有临界区锁
+ * @note 持有临界区锁
  */
 void flyos_ipc_remove_task_from_wait_list(flyos_tcb_t *task)
 {
@@ -2470,60 +2558,40 @@ void flyos_ipc_remove_task_from_wait_list(flyos_tcb_t *task)
 	/* 根据IPC类型进行移除操作 */
 	switch (base->type) {
 #if FLYOS_USE_SEMAPHORE
-	case FLYOS_IPC_TYPE_SEMAPHORE:
-		{
-			flyos_semaphore_t *sem = (flyos_semaphore_t *)task->block_object;
-			wait_queue_remove(&sem->wait_queue, task);
-		}
-		break;
+	case FLYOS_IPC_TYPE_SEMAPHORE: {
+		flyos_semaphore_t *sem = (flyos_semaphore_t *)task->block_object;
+		wait_queue_remove(&sem->wait_queue, task);
+	} break;
 #endif
 
 #if FLYOS_USE_MUTEX
-	case FLYOS_IPC_TYPE_MUTEX:
-		{
-			flyos_mutex_t *mutex = (flyos_mutex_t *)task->block_object;
-			wait_queue_remove(&mutex->wait_queue, task);
-		}
-		break;
+	case FLYOS_IPC_TYPE_MUTEX: {
+		flyos_mutex_t *mutex = (flyos_mutex_t *)task->block_object;
+		wait_queue_remove(&mutex->wait_queue, task);
+		task_update_priority(mutex->owner);
+	} break;
 #endif
 
 #if FLYOS_USE_QUEUE
-	case FLYOS_IPC_TYPE_QUEUE:
-		{
-			flyos_queue_t *queue = (flyos_queue_t *)task->block_object;
-			/* 从两个队列中尝试移除（任务只会在其中一个队列中）*/
-			wait_queue_remove(&queue->send_queue, task);
-			wait_queue_remove(&queue->recv_queue, task);
-		}
-		break;
+	case FLYOS_IPC_TYPE_QUEUE: {
+		/* 发送与接收共用节点，只能从任务实际所属队列移除。 */
+		wait_queue_remove(task->wait_queue, task);
+	} break;
 #endif
 
 #if FLYOS_USE_EVENT
-	case FLYOS_IPC_TYPE_EVENT:
-		{
-			flyos_event_t *event = (flyos_event_t *)task->block_object;
-			wait_queue_remove(&event->wait_queue, task);
+	case FLYOS_IPC_TYPE_EVENT: {
+		flyos_event_t *event = (flyos_event_t *)task->block_object;
+		wait_queue_remove(&event->wait_queue, task);
 
-			/* 更新位图索引：清除任务等待的标志位 */
-			flyos_u32_t wait_flags = (flyos_u32_t)task->user_data & 0xFFFF;
-			for (flyos_u8_t i = 0; i < 32; i++) {
-				if (wait_flags & (1UL << i)) {
-					event->flag_waiters[i] &= ~(1UL << task->priority);
-				}
-			}
-		}
-		break;
+		event_update_waiters(event, task->priority);
+	} break;
 #endif
 
 #if FLYOS_USE_MAILBOX
-	case FLYOS_IPC_TYPE_MAILBOX:
-		{
-			flyos_mailbox_t *mbox = (flyos_mailbox_t *)task->block_object;
-			/* 从两个队列中尝试移除 */
-			wait_queue_remove(&mbox->send_queue, task);
-			wait_queue_remove(&mbox->recv_queue, task);
-		}
-		break;
+	case FLYOS_IPC_TYPE_MAILBOX: {
+		wait_queue_remove(task->wait_queue, task);
+	} break;
 #endif
 
 	default:
@@ -2534,5 +2602,8 @@ void flyos_ipc_remove_task_from_wait_list(flyos_tcb_t *task)
 
 	task->block_object = NULL;
 }
+
+/* 至少启用一种 IPC */
+#endif
 
 /*===========================================================================*/

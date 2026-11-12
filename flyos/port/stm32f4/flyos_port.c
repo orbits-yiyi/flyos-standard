@@ -16,9 +16,9 @@
 
 /* STM32 HAL头文件 */
 #ifdef FLYOS_PORT_CORE_HEADER
-	#include FLYOS_PORT_CORE_HEADER
+#include FLYOS_PORT_CORE_HEADER
 #else
-	#include "stm32f4xx.h"
+#include "stm32f4xx.h"
 #endif
 
 /*===========================================================================*/
@@ -44,9 +44,14 @@ volatile void *volatile px_current_tcb = NULL;
 static volatile uint32_t ux_critical_nesting = 0;
 
 /* 仅用于端口内部的上下文检查与不可返回错误出口。 */
-void prv_task_exit_error(void) FLYOS_NORETURN;
+void        prv_task_exit_error(void) FLYOS_NORETURN;
 extern void flyos_port_start_first_task(void) FLYOS_NORETURN;
 
+/**
+ * @brief 检查内核接口的调用上下文
+ *
+ * @details 非特权线程或不允许访问内核的中断进入不可返回错误出口。
+ */
 static void prv_check_api_context(void)
 {
 	uint32_t exception = __get_IPSR();
@@ -59,13 +64,14 @@ static void prv_check_api_context(void)
 	}
 
 	/* 外部中断的异常编号从 16 开始；内核只允许 SysTick 和 PendSV。 */
-	if (exception < 16U && exception != (uint32_t)(SysTick_IRQn + 16) &&
-		exception != (uint32_t)(PendSV_IRQn + 16)) {
-		prv_task_exit_error();
+	if (exception < 16U) {
+		if (exception != (uint32_t)(SysTick_IRQn + 16) && exception != (uint32_t)(PendSV_IRQn + 16)) {
+			prv_task_exit_error();
+		}
 	}
 	IRQn_Type irq = (IRQn_Type)((int32_t)exception - 16);
 	if (NVIC_GetPriorityGrouping() != FLYOS_PORT_PRIORITY_GROUPING ||
-		NVIC_GetPriority(irq) < (configMAX_SYSCALL_INTERRUPT_PRIORITY >> (8 - FLYOS_PORT_NVIC_PRIORITY_BITS))) {
+	    NVIC_GetPriority(irq) < (configMAX_SYSCALL_INTERRUPT_PRIORITY >> (8 - FLYOS_PORT_NVIC_PRIORITY_BITS))) {
 		prv_task_exit_error();
 	}
 }
@@ -95,7 +101,7 @@ uint32_t ul_port_raise_basepri(void)
  */
 void v_port_raise_basepri(void)
 {
-	(void) ul_port_raise_basepri();
+	(void)ul_port_raise_basepri();
 }
 
 /**
@@ -111,7 +117,6 @@ void v_port_set_basepri(uint32_t ul_new_mask_value)
 	__ISB();
 	__set_PRIMASK(pri_mask);
 }
-
 
 /**
  * @brief 进入临界区
@@ -129,12 +134,13 @@ flyos_base_t flyos_enter_critical(void)
 	if (ux_critical_nesting == UINT32_MAX) {
 		prv_task_exit_error();
 	}
-	ux_critical_nesting ++;
+	ux_critical_nesting++;
 	__set_PRIMASK(pri_mask);
 
 	/* 返回之前的中断状态 */
 	return level;
 }
+
 /**
  * @brief 退出临界区
  */
@@ -150,10 +156,11 @@ void flyos_exit_critical(flyos_base_t level)
 	}
 
 	/* 递减嵌套计数器，按逆序恢复对应调用的 BASEPRI。 */
-	ux_critical_nesting --;
+	ux_critical_nesting--;
 	v_port_set_basepri(level);
 	__set_PRIMASK(pri_mask);
 }
+
 /**
  * @brief 从ISR进入临界区
  */
@@ -189,7 +196,7 @@ void flyos_port_init(void)
 {
 	prv_check_api_context();
 	SysTick->CTRL = 0;
-	SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
+	SCB->ICSR     = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
 
 	/* 设置 PendSV、SysTick 为最低优先级，SVCall 为最高优先级。 */
 	NVIC_SetPriorityGrouping(FLYOS_PORT_PRIORITY_GROUPING);
@@ -206,9 +213,10 @@ void flyos_port_init(void)
 #endif
 
 	/* 清除当前TCB指针 */
-	px_current_tcb = NULL;
+	px_current_tcb      = NULL;
 	ux_critical_nesting = 0;
 }
+
 /*===========================================================================*/
 /* 栈初始化                                                                  */
 /*===========================================================================*/
@@ -226,21 +234,36 @@ void prv_task_exit_error(void)
 		__WFI();
 	}
 }
+
+/**
+ * @brief 获取空闲任务的静态栈缓冲区
+ *
+ * @details 返回可用栈起始地址，容量至少为 FLYOS_IDLE_STACK_SIZE。
+ */
+void *flyos_port_get_idle_stack(void)
+{
+	static flyos_u8_t idle_task_stack[FLYOS_IDLE_STACK_SIZE] FLYOS_ALIGNED(FLYOS_BYTE_ALIGNMENT);
+	return idle_task_stack;
+}
+
 /**
  * @brief 初始化任务栈
  */
-void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
-						void (*entry)(void*), void *param)
+void *flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size, void (*entry)(void *), void *param)
 {
 	/* 初始现场为 8 字硬件帧和 9 字软件帧，另留对齐及保护空间。 */
 	const size_t minimum_size = 17U * sizeof(uint32_t) + FLYOS_BYTE_ALIGNMENT;
-	if (stack_buffer == NULL || entry == NULL || stack_size < minimum_size ||
-		((uintptr_t)stack_buffer % FLYOS_BYTE_ALIGNMENT) != 0 ||
-		(stack_size % FLYOS_BYTE_ALIGNMENT) != 0) {
+	if (stack_buffer == NULL || entry == NULL) {
+		return NULL;
+	}
+	if (stack_size < minimum_size) {
+		return NULL;
+	}
+	if (((uintptr_t)stack_buffer % FLYOS_BYTE_ALIGNMENT) != 0 || (stack_size % FLYOS_BYTE_ALIGNMENT) != 0) {
 		return NULL;
 	}
 
-	uint32_t *px_top_of_stack = (uint32_t*)((uint8_t*)stack_buffer + stack_size);
+	uint32_t *px_top_of_stack = (uint32_t *)((uint8_t *)stack_buffer + stack_size);
 
 #if FLYOS_USE_STACK_CHECK
 	/* 设置顶部保护魔数（在最高地址） */
@@ -249,7 +272,7 @@ void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
 #endif
 
 	/* 对齐栈指针到8字节（AAPCS要求） */
-	px_top_of_stack = (uint32_t*)(((uintptr_t)px_top_of_stack) & ~(uintptr_t)(FLYOS_BYTE_ALIGNMENT - 1));
+	px_top_of_stack = (uint32_t *)(((uintptr_t)px_top_of_stack) & ~(uintptr_t)(FLYOS_BYTE_ALIGNMENT - 1));
 	px_top_of_stack--;
 
 	/* ----------------------------- 硬件异常帧（Cortex-M自动保存） -------------------------------- */
@@ -288,27 +311,36 @@ void* flyos_port_init_stack(void *stack_buffer, flyos_u32_t stack_size,
 
 	/* -------------------------------- EXC_RETURN值 --------------------------------- */
 
-	*px_top_of_stack = 0xFFFFFFFDUL;  /* 线程模式，PSP，初始无FPU帧 */
+	/* 线程模式，PSP，初始无FPU帧 */
+	*px_top_of_stack = 0xFFFFFFFDUL;
 	px_top_of_stack--;
 
 	/* -------------------------- 软件帧（手动保存的寄存器） --------------------------- */
 
 	/* 将R4-R11初始化为已知值以便调试 */
-	*px_top_of_stack = 0x11111111UL;  /* R11 */
+	/* R11 */
+	*px_top_of_stack = 0x11111111UL;
 	px_top_of_stack--;
-	*px_top_of_stack = 0x10101010UL;  /* R10 */
+	/* R10 */
+	*px_top_of_stack = 0x10101010UL;
 	px_top_of_stack--;
-	*px_top_of_stack = 0x09090909UL;  /* R9 */
+	/* R9 */
+	*px_top_of_stack = 0x09090909UL;
 	px_top_of_stack--;
-	*px_top_of_stack = 0x08080808UL;  /* R8 */
+	/* R8 */
+	*px_top_of_stack = 0x08080808UL;
 	px_top_of_stack--;
-	*px_top_of_stack = 0x07070707UL;  /* R7 */
+	/* R7 */
+	*px_top_of_stack = 0x07070707UL;
 	px_top_of_stack--;
-	*px_top_of_stack = 0x06060606UL;  /* R6 */
+	/* R6 */
+	*px_top_of_stack = 0x06060606UL;
 	px_top_of_stack--;
-	*px_top_of_stack = 0x05050505UL;  /* R5 */
+	/* R5 */
+	*px_top_of_stack = 0x05050505UL;
 	px_top_of_stack--;
-	*px_top_of_stack = 0x04040404UL;  /* R4 */
+	/* R4 */
+	*px_top_of_stack = 0x04040404UL;
 
 	/* 返回初始栈指针 */
 	return px_top_of_stack;
@@ -333,22 +365,29 @@ void flyos_port_start_scheduler(void)
 {
 	prv_check_api_context();
 	uint32_t clock_hz = flyos_port_get_cpu_clock_hz();
-	uint32_t cycles = clock_hz / FLYOS_TICK_RATE_HZ;
+	uint32_t cycles   = clock_hz / FLYOS_TICK_RATE_HZ;
 
 	/* 验证首任务和 SysTick 周期，失败时保持时基关闭。 */
-	if (__get_IPSR() != 0 || px_current_tcb == NULL ||
-		((const volatile flyos_tcb_t *)px_current_tcb)->stack_pointer == NULL ||
-		ux_critical_nesting != 0 || cycles == 0 ||
-		cycles - 1U > SysTick_LOAD_RELOAD_Msk || clock_hz % FLYOS_TICK_RATE_HZ != 0) {
+	uint32_t exception = __get_IPSR();
+	if (exception != 0 || px_current_tcb == NULL) {
+		prv_task_exit_error();
+	}
+	if (((const volatile flyos_tcb_t *)px_current_tcb)->stack_pointer == NULL || ux_critical_nesting != 0) {
+		prv_task_exit_error();
+	}
+	if (cycles == 0) {
+		prv_task_exit_error();
+	}
+	if (cycles - 1U > SysTick_LOAD_RELOAD_Msk || clock_hz % FLYOS_TICK_RATE_HZ != 0) {
 		prv_task_exit_error();
 	}
 
 	/* 首任务 PSP 安装前屏蔽调度异常，优先级为零的 SVC 可启动任务。 */
 	__disable_irq();
 	__set_BASEPRI(configMAX_SYSCALL_INTERRUPT_PRIORITY);
-	SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
+	SCB->ICSR     = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
 	SysTick->LOAD = cycles - 1U;
-	SysTick->VAL = 0;
+	SysTick->VAL  = 0;
 	SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk;
 
 	/* 汇编入口切换 MSP 后不再访问 C 栈帧。 */
@@ -390,11 +429,17 @@ void flyos_port_memory_barrier(void)
 	__DMB();
 }
 
+/**
+ * @brief 同步指令执行状态
+ */
 void flyos_port_instruction_barrier(void)
 {
 	__ISB();
 }
 
+/**
+ * @brief 等待先前的数据访问完成
+ */
 void flyos_port_data_barrier(void)
 {
 	__DSB();
@@ -410,4 +455,5 @@ void flyos_systick_irq_handler(void)
 	flyos_exit_critical(level);
 }
 
-#endif /* FLYOS_PLATFORM == FLYOS_PLATFORM_STM32F4 */
+/* FLYOS_PLATFORM == FLYOS_PLATFORM_STM32F4 */
+#endif

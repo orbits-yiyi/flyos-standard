@@ -1,6 +1,6 @@
 /******************************************************************************
  * @file    flyos_mem.h
- * @brief   FlyOS 动态内存管理子系统
+ * @brief FlyOS 动态内存管理子系统
  * @version 1.0.0
  * @date    2024
  *
@@ -40,8 +40,8 @@
  * 4. 使用 flyos_free() 释放内存
  * 5. 可选启用 FLYOS_USE_MEM_STATS 查看统计信息
  *
- * @note   内存分配失败时返回 NULL
- * @note   释放 NULL 指针是安全的（不执行任何操作）
+ * @note 内存分配失败时返回 NULL
+ * @note 释放 NULL 指针是安全的（不执行任何操作）
  *
  * @warning 不要释放未通过 flyos_malloc() 分配的内存
  * @warning 不要重复释放同一块内存
@@ -116,7 +116,7 @@ void flyos_mem_init(void);
  *
  * @warning 不要在中断上下文中调用
  */
-void* flyos_mem_alloc(flyos_u32_t size);
+void *flyos_mem_alloc(flyos_u32_t size);
 
 /**
  * @brief 释放内存
@@ -160,7 +160,7 @@ void flyos_mem_free(void *ptr);
  *
  * @warning 不要在中断上下文中调用
  */
-void* flyos_mem_realloc(void *ptr, flyos_u32_t new_size);
+void *flyos_mem_realloc(void *ptr, flyos_u32_t new_size);
 
 /**
  * @brief 分配并清零内存
@@ -178,7 +178,7 @@ void* flyos_mem_realloc(void *ptr, flyos_u32_t new_size);
  *
  * @warning 不要在中断上下文中调用
  */
-void* flyos_mem_calloc(flyos_u32_t count, flyos_u32_t size);
+void *flyos_mem_calloc(flyos_u32_t count, flyos_u32_t size);
 
 #if FLYOS_USE_MEM_STATS
 /**
@@ -203,10 +203,12 @@ void* flyos_mem_calloc(flyos_u32_t count, flyos_u32_t size);
 void flyos_mem_get_stats(flyos_mem_stats_t *stats);
 #endif
 
-#endif /* FLYOS_USE_HEAP */
+/* FLYOS_USE_HEAP */
+#endif
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* FLYOS_MEM_H */
+/* FLYOS_MEM_H */
+#endif

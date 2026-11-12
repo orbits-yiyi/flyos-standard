@@ -8,6 +8,16 @@ The format follows a simple human-readable release log.
 
 ## [Unreleased]
 
+### Fixed
+
+- Align heap block headers and reject allocation size overflow.
+- Preserve IPC wait queues across timeout, deletion and priority changes.
+- Maintain mutex inheritance across multiple owned locks and wait chains.
+- Defer self-deleting task resources until Idle and prevent Tick rotation of blocked or closed tasks.
+- Capture event results before clearing flags and retain other waiters in event indexes.
+- Validate IPC types before entering critical sections.
+- Restore the complete, unmodified Apache-2.0 license text.
+
 ### Planned
 
 - Prepare dual-platform publication on GitHub and Gitee.

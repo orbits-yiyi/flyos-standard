@@ -7,8 +7,9 @@
  * @date    2025-12-25
  * @details 概述
  * 主要实现移植层的汇编代码：
- *      - SVC处理器用于启动调度器
+ *      - SVC处理器用于启动调度器及分发固定执行域入口
  *      - PendSV处理器用于上下文切换
+ *      - PSP读写前通过端口钩子验证完整异常现场
  */
 
 #include "../flyos_port_config.h"
@@ -25,13 +26,19 @@
 /* 外部符号声明：声明汇编外部使用的函数/变量                                    */
 /*---------------------------------------------------------------------------*/
     .extern flyos_context_switch
-    .extern px_current_tcb
+    .extern flyos_port_context_validate
+    .extern flyos_port_context_save
+    .extern flyos_port_context_select
+    .extern flyos_port_svc_prepare
+    .extern flyos_port_svc_dispatch
+    .extern prv_task_exit_error
 
 /*---------------------------------------------------------------------------*/
 /* 全局符号声明：将当前文件中定义的函数/变量进行全局声明                         */
 /*---------------------------------------------------------------------------*/
     .global flyos_svc_handler
     .global flyos_pendsv_handler
+    .global flyos_port_start_resume
 
 /*---------------------------------------------------------------------------*/
 /* 常量定义                                                                  */
@@ -58,74 +65,79 @@ flyos_port_start_first_task:
     dsb
     isb
     svc FLYOS_SVC_START_SCHEDULER
+flyos_port_start_resume:
     b prv_task_exit_error
     .size flyos_port_start_first_task, .-flyos_port_start_first_task
 
 /*---------------------------------------------------------------------------*/
-/* SVC中断 - 启动第一个任务                                                   */
+/* SVC处理器 - 验证调用现场，启动任务或分发固定执行域入口                        */
 /*---------------------------------------------------------------------------*/
 
     .type flyos_svc_handler, %function
     .thumb_func
 flyos_svc_handler:
-    /* 确定使用的栈（MSP或PSP）类型 */
+    /* 确定硬件异常帧使用MSP还是PSP，暂不解引用现场。 */
     tst lr, #4
     ite eq
-    mrseq r0, MSP                    /* 如果LR的第2位为0，使用MSP */
-    mrsne r0, PSP                    /* 如果LR的第2位为1，使用PSP */
+    mrseq r0, msp
+    mrsne r0, psp
+    mov r1, lr
+    push {r0, lr}
+    /* 验证器只用整数寄存器；检查 SP、帧、PC 后才读取 SVC 指令。 */
+    bl flyos_port_svc_prepare
+    mov r2, r0
+    pop {r0, lr}
 
-    /* 从指令中获取SVC号 */
-    ldr r1, [r0, #24]                /* 加载异常时压栈的PC值 */
-    ldrb r1, [r1, #-2]               /* 获取SVC号（PC前的字节） */
+#if FLYOS_FPU_ENABLE
+    /* 改变 PSP 前完成惰性保存；prepare 已证明整个扩展硬件帧有效。 */
+    tst lr, #0x10
+    it eq
+    vmrseq r3, fpscr
+#endif
+    /* action=1 时保存当前 PSP；其他 action 由分发钩子选择恢复现场。 */
+    cmp r2, #1
+    bne SVC_Dispatch
+#if FLYOS_FPU_ENABLE
+    tst lr, #0x10
+    it eq
+    vstmdbeq r0!, {s16-s31}
+#endif
+    /* 仅在 prepare 已验证保存范围后写入软件现场。 */
+    stmdb r0!, {r4-r11, lr}
+SVC_Dispatch:
+    mov r1, r2
+    push {r2, lr}
+    bl flyos_port_svc_dispatch
+    pop {r2, lr}
 
-    /* 检查SVC功能号，是否为flyos启动码，不相等跳转到SVC_NotFYOS */
-    cmp r1, #FLYOS_SVC_START_SCHEDULER
-    bne SVC_NotFYOS
-
-SVC_StartScheduler:
-    /* 启动只允许来自MSP，任务不能重复触发启动。 */
-    tst lr, #4
-    bne prv_task_exit_error
-    /* 获取当前TCB指针 */
-    ldr r3, =px_current_tcb          /* 第一个任务的TCB指针 */
-
-    ldr r1, [r3]                     /* 加载TCB指针 */
-    cmp r1, #0
-    beq Port_InvalidContext
-    ldr r0, [r1]                     /* 从TCB加载栈指针 */
-    cmp r0, #0
-    beq Port_InvalidContext
-
-    /* 恢复软件帧（R4-R11, EXC_RETURN） */
-    ldmia r0!, {r4-r11, r14}         /* 弹出R4-R11及EXC_RETURN到LR */
-
-    /* 设置PSP为硬件帧顶部 */
+    /* dispatch 已验证 saved_sp 并安装目标权限。 */
+    ldmia r0!, {r4-r11, lr}
+#if FLYOS_FPU_ENABLE
+    tst lr, #0x10
+    it eq
+    vldmiaeq r0!, {s16-s31}
+#endif
     msr psp, r0
     isb
-
-    /* 使能中断 */
+    /* 首任务现场安装完成后才解除启动期的BASEPRI屏蔽。 */
+    cmp r2, #0
+    bne SVC_Return
     mov r0, #0
     msr basepri, r0
     dsb
     isb
-
-    /* 使用LR中的EXC_RETURN值返回，恢复硬件帧（R0-R3, R12, LR, PC, xPSR） */
-    bx r14
-
-SVC_NotFYOS:
-    /* 非flyos启动SVC，返回允许非RTOS操作 */
+SVC_Return:
     bx lr
-
     .size flyos_svc_handler, .-flyos_svc_handler
 
 /*---------------------------------------------------------------------------*/
-/* PendSV处理器 - 上下文切换                                                  */
+/* PendSV处理器 - 验证并保存旧现场，选择任务后恢复已验证的新现场                 */
 /*---------------------------------------------------------------------------*/
 
     .type flyos_pendsv_handler, %function
     .thumb_func
 flyos_pendsv_handler:
-    /* 保存PRIMASK和BASEPRI，不能放宽外层更严格的屏蔽。 */
+    /* 保留外层屏蔽状态；只抬高较弱的 BASEPRI。 */
     mrs r2, primask
     cpsid i
     mrs r1, basepri
@@ -142,53 +154,36 @@ Port_MaskReady:
     isb
     msr primask, r2
 
-    /* 保存当前任务上下文 */
-    mrs r0, psp						 /* 获取当前任务的栈指针PSP */
-    isb
-    cmp r0, #0
-    beq Port_InvalidContext
+    /* 取得旧PSP，先验证硬件帧、惰性FPU帧和软件保存区的完整范围。 */
+    mrs r0, psp
+    mov r1, lr
+    push {r0, lr}
+    /* 验证所有将被硬件、惰性 FP 和软件保存使用的字节，禁止先压栈。 */
+    bl flyos_port_context_validate
+    pop {r0, lr}
 
 #if FLYOS_FPU_ENABLE
-    tst r14, #0x10                   /* 检查是否需要保存FPU上下文，测试LR（EXC_RETURN）的第4位 */
+    tst lr, #0x10
     it eq
-    vstmdbeq r0!, {s16-s31}          /* 保存FPU寄存器S16-S31 */
-
+    vstmdbeq r0!, {s16-s31}
 #endif
+    stmdb r0!, {r4-r11, lr}
+    bl flyos_port_context_save
 
-    stmdb r0!, {r4-r11, r14}         /* 保存软件帧，压入R4-R11和LR（EXC_RETURN） */
-
-    ldr r3, =px_current_tcb			 /* 获取当前TCB指针，r3指向px_current_tcb */
-
-    ldr r2, [r3]                     /* 加载当前TCB指针 */
-    cmp r2, #0
-    beq Port_InvalidContext
-    str r0, [r2]                     /* 保存SP到TCB->stackPointer */
-
-    /* 选择下一个任务，恢复下一个任务的上下文 */
-    stmdb sp!, {r3, r14}			 /* 函数调用前保存需要使用的寄存器 */
-    bl flyos_context_switch			 /* 调用C函数选择下一个任务 */
-    ldmia sp!, {r3, r14}			 /* 恢复寄存器 */
-
-    ldr r1, [r3]                     /* 从r3加载新的TCB指针到r1 */
-    cmp r1, #0
-    beq Port_InvalidContext
-    ldr r0, [r1]                     /* 从新TCB加载SP */
-    cmp r0, #0
-    beq Port_InvalidContext
-
-    ldmia r0!, {r4-r11, r14}         /* 恢复软件帧，弹出R4-R11和EXC_RETURN */
-
+    /* C调度器只选择任务；端口钩子负责现场身份、地址和内存权限。 */
+    bl flyos_context_switch
+    bl flyos_port_context_select
+    /* select 在任何软件帧读取前验证地址、EXC_RETURN 与完整硬件帧。 */
+    ldmia r0!, {r4-r11, lr}
 #if FLYOS_FPU_ENABLE
-    tst r14, #0x10                   /* 检查是否需要恢复FPU上下文 */
+    tst lr, #0x10
     it eq
-    vldmiaeq r0!, {s16-s31}          /* 如果需要则恢复FPU寄存器 */
-
+    vldmiaeq r0!, {s16-s31}
 #endif
-
-    msr psp, r0                      /* 设置PSP为新任务的栈指针 */
+    msr psp, r0
     isb
 
-    /* 恢复进入PendSV前的屏蔽状态。 */
+    /* 恢复进入PendSV前的屏蔽状态，不放宽外层更严格的约束。 */
     pop {r1, r2}
     cpsid i
     msr basepri, r1
@@ -196,13 +191,9 @@ Port_MaskReady:
     isb
     msr primask, r2
 
-    /* 返回到新任务，硬件将恢复R0-R3, R12, LR, PC, xPSR */
-    bx r14
-
+    /* 返回新任务，由硬件恢复R0-R3、R12、LR、PC和xPSR。 */
+    bx lr
     .size flyos_pendsv_handler, .-flyos_pendsv_handler
-
-Port_InvalidContext:
-    b prv_task_exit_error
 
     .section .note.GNU-stack,"",%progbits
     .end

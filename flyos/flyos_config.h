@@ -1,7 +1,7 @@
 /******************************************************************************
  * @file    flyos_config.h
- * @brief   FlyOS 系统配置中心
- * @version 1.0.0
+ * @brief flyOS 系统配置中心
+ * @version 1.0.1
  * @date    2024
  *
  * @author  yiyi
@@ -9,11 +9,11 @@
  *****************************************************************************
  * @details 概述
  *
- * 本文件是 FlyOS 实时操作系统的核心配置文件，包含所有 RTOS 级别的
+ * 本文件是 flyOS 实时操作系统的核心配置文件，包含所有 RTOS 级别的
  * 编译时配置参数。用户可根据应用需求调整系统行为和功能特性。
  *
  * ┌─────────────────────────────────────────────────────────────────────────┐
- * │                    FlyOS 配置模块                                        │
+ * │                    flyOS 配置模块                                        │
  * ├─────────────────────────────────────────────────────────────────────────┤
  * │ 调度器配置        │ 优先级数量、时间片、抢占开关                         │
  * │ 内存配置          │ 堆大小、动态栈、内存统计                             │
@@ -37,9 +37,9 @@
  * 3. 修改配置后需重新编译整个系统
  * 4. 建议在项目初期确定配置，避免频繁变更
  *
- * @note   本文件包含平台无关配置，平台配置位于 flyos_port_config.h
- * @note   部分配置会影响内存占用和性能，请仔细评估
- * @note   优先级数量必须是 2 的幂次方（8, 16, 32）
+ * @note 本文件包含平台无关配置，平台配置位于 flyos_port_config.h
+ * @note 部分配置会影响内存占用和性能，请仔细评估
+ * @note 优先级数量必须是 2 的幂次方（8, 16, 32）
  *
  * @warning 修改配置后必须重新编译所有源文件
  * @warning 运行时不可修改这些配置，它们是编译时常量
@@ -62,7 +62,7 @@
  * 必须是2的幂次方，用于位图优化。
  */
 #ifndef FLYOS_NUM_PRIORITY_LEVELS
-#define FLYOS_NUM_PRIORITY_LEVELS           32
+#define FLYOS_NUM_PRIORITY_LEVELS 32
 #endif
 
 /**
@@ -70,42 +70,42 @@
  *
  * 最高优先级 = 0，最低优先级 = FLYOS_MAX_PRIORITY_VALUE
  */
-#define FLYOS_MAX_PRIORITY_VALUE            (FLYOS_NUM_PRIORITY_LEVELS - 1)
+#define FLYOS_MAX_PRIORITY_VALUE (FLYOS_NUM_PRIORITY_LEVELS - 1)
 
 /**
  * @brief 空闲任务优先级(最低优先级)
  */
-#define FLYOS_IDLE_PRIORITY                 (FLYOS_NUM_PRIORITY_LEVELS - 1)
+#define FLYOS_IDLE_PRIORITY (FLYOS_NUM_PRIORITY_LEVELS - 1)
 
 /**
  * @brief 系统tick频率(Hz)
  */
 #ifndef FLYOS_TICK_RATE_HZ
-#define FLYOS_TICK_RATE_HZ                  1000
+#define FLYOS_TICK_RATE_HZ 1000
 #endif
 
 /**
  * @brief 时间片轮转调度的默认时间片(tick数)
  */
-#define FLYOS_TIME_SLICE_TICKS              2
+#define FLYOS_TIME_SLICE_TICKS 2
 
 /**
  * @brief 空闲任务栈大小(字节)
  */
 #ifndef FLYOS_IDLE_STACK_SIZE
-#define FLYOS_IDLE_STACK_SIZE               512
+#define FLYOS_IDLE_STACK_SIZE 512
 #endif
 
 /**
  * @brief 启用抢占式调度
  */
 #ifndef FLYOS_USE_PREEMPTION
-#define FLYOS_USE_PREEMPTION                1
+#define FLYOS_USE_PREEMPTION 1
 #endif
 
 /* @brief 启用时间片轮转调度 */
 #ifndef FLYOS_USE_TIME_SLICING
-#define FLYOS_USE_TIME_SLICING              1
+#define FLYOS_USE_TIME_SLICING 1
 #endif
 
 /* =================================任务配置=================================== */
@@ -113,28 +113,28 @@
 /**
  * @brief 任务名称最大长度，包含字符串结束符
  */
-#define FLYOS_MAX_TASK_NAME                 16
+#define FLYOS_MAX_TASK_NAME 16
 
 /**
  * @brief 栈保护魔术数字，用于溢出检测
  *
  * 底部魔术数字在最低地址，顶部魔术数字在最高地址。
  */
-#define FLYOS_TASK_STACK_MAGIC_BOTTOM       0xDEADC0DE
-#define FLYOS_TASK_STACK_MAGIC_TOP          0xC0DEC0DE
+#define FLYOS_TASK_STACK_MAGIC_BOTTOM 0xDEADC0DE
+#define FLYOS_TASK_STACK_MAGIC_TOP    0xC0DEC0DE
 
 /**
  * @brief 启用任务统计信息收集
  */
 #ifndef FLYOS_USE_TASK_STAT
-#define FLYOS_USE_TASK_STAT                 1
+#define FLYOS_USE_TASK_STAT 1
 #endif
 
 /**
  * @brief 启用栈溢出检查
  */
 #ifndef FLYOS_USE_STACK_CHECK
-#define FLYOS_USE_STACK_CHECK               1
+#define FLYOS_USE_STACK_CHECK 1
 #endif
 
 /* =================================IPC配置==================================== */
@@ -143,66 +143,67 @@
  * @brief 启用信号量支持
  */
 #ifndef FLYOS_USE_SEMAPHORE
-#define FLYOS_USE_SEMAPHORE                 1
+#define FLYOS_USE_SEMAPHORE 1
 #endif
 
 /**
  * @brief 启用互斥锁支持
  */
 #ifndef FLYOS_USE_MUTEX
-#define FLYOS_USE_MUTEX                     1
+#define FLYOS_USE_MUTEX 1
 #endif
 
 /**
  * @brief 启用消息队列支持
  */
 #ifndef FLYOS_USE_QUEUE
-#define FLYOS_USE_QUEUE                     1
+#define FLYOS_USE_QUEUE 1
 #endif
 
 /**
  * @brief 启用事件标志支持
  */
 #ifndef FLYOS_USE_EVENT
-#define FLYOS_USE_EVENT                     1
+#define FLYOS_USE_EVENT 1
 #endif
 
 /**
  * @brief 启用邮箱支持
  */
 #ifndef FLYOS_USE_MAILBOX
-#define FLYOS_USE_MAILBOX                   1
+#define FLYOS_USE_MAILBOX 1
 #endif
 
 /**
  * @brief 启用IPC对象名称支持
  */
-#define FLYOS_USE_IPC_NAME                  0
+#define FLYOS_USE_IPC_NAME 0
 
 /**
  * @brief 启用互斥锁优先级继承，避免优先级反转
  */
 #ifndef FLYOS_USE_PRIORITY_INHERIT
-#define FLYOS_USE_PRIORITY_INHERIT          1
+#define FLYOS_USE_PRIORITY_INHERIT 1
 #endif
 
 /**
  * @brief 启用链式优先级继承
  */
 #ifndef FLYOS_PRIORITY_INHERIT_CHAIN
-#define FLYOS_PRIORITY_INHERIT_CHAIN        1
+#define FLYOS_PRIORITY_INHERIT_CHAIN 1
 #endif
 
 /**
- * @brief 优先级继承链最大深度，防止死锁，超过此深度停止继承
+ * @brief 新增互斥锁等待关系时检查的最大下游深度，超过则拒绝阻塞
+ * @note 已存在的无环链可逐段延长，优先级变化必须沿完整链传播。
  */
-#define FLYOS_MAX_INHERIT_DEPTH             8
+#define FLYOS_MAX_INHERIT_DEPTH 8
 
 /**
  * @brief 启用递归互斥锁
  */
 #ifndef FLYOS_USE_RECURSIVE_MUTEX
-#define FLYOS_USE_RECURSIVE_MUTEX           1
+#define FLYOS_USE_RECURSIVE_MUTEX 1
 #endif
 
 /**
@@ -211,7 +212,7 @@
  * 0 = 双等待队列(默认，性能最佳)
  * 1 = 单等待队列(节省132字节内存)
  */
-#define FLYOS_QUEUE_MEMORY_MODE             0
+#define FLYOS_QUEUE_MEMORY_MODE 0
 
 /* ===============================内存管理配置================================== */
 
@@ -226,33 +227,33 @@
  * 禁用时，所有 buffer 参数必须由用户提供静态缓冲区，为非NULL
  */
 #ifndef FLYOS_USE_HEAP
-#define FLYOS_USE_HEAP                      1
+#define FLYOS_USE_HEAP 1
 #endif
 
 /**
  * @brief 堆大小64KB
  */
 #ifndef FLYOS_HEAP_SIZE
-#define FLYOS_HEAP_SIZE                     (64 * 1024)
+#define FLYOS_HEAP_SIZE (64 * 1024)
 #endif
 
 /**
  * @brief 内存对齐字节数
  */
-#define FLYOS_MEM_ALIGNMENT                 8
+#define FLYOS_MEM_ALIGNMENT 8
 
 /**
  * @brief 启用内存统计跟踪
  */
 #ifndef FLYOS_USE_MEM_STATS
-#define FLYOS_USE_MEM_STATS                 1
+#define FLYOS_USE_MEM_STATS 1
 #endif
 
 /**
  * @brief 启用内存损坏检查
  */
 #ifndef FLYOS_USE_MEM_CHECK
-#define FLYOS_USE_MEM_CHECK                 1
+#define FLYOS_USE_MEM_CHECK 1
 #endif
 
 /* =================================调试配置=================================== */
@@ -261,30 +262,30 @@
  * @brief 启用断言
  */
 #ifndef FLYOS_USE_ASSERT
-#define FLYOS_USE_ASSERT                    1
+#define FLYOS_USE_ASSERT 1
 #endif
 
 /* @brief 断言宏 */
 #if FLYOS_USE_ASSERT
-	/**
+/**
 	 * FLYOS_ASSERT - 运行时检查断言宏
 	 * @expr: 要检查的表达式
 	 */
-	#define FLYOS_ASSERT(expr) \
-		do { \
-			if (!(expr)) { \
-				flyos_assert_failed(__FILE__, __LINE__); \
-			} \
-		} while (0)
+#define FLYOS_ASSERT(expr)                           \
+	do {                                             \
+		if (!(expr)) {                               \
+			flyos_assert_failed(__FILE__, __LINE__); \
+		}                                            \
+	} while (0)
 #else
-	#define FLYOS_ASSERT(expr) ((void)0)
+#define FLYOS_ASSERT(expr) ((void)0)
 #endif
 
 /**
  * @brief 启用CPU使用率计算
  */
 #ifndef FLYOS_USE_CPU_USAGE
-#define FLYOS_USE_CPU_USAGE                 1
+#define FLYOS_USE_CPU_USAGE 1
 #endif
 
 /* ==============================安全特性配置================================== */
@@ -293,7 +294,7 @@
  * @brief 启用任务看门狗监控
  */
 #ifndef FLYOS_USE_TASK_WATCHDOG
-#define FLYOS_USE_TASK_WATCHDOG             1
+#define FLYOS_USE_TASK_WATCHDOG 1
 #endif
 
 /**
@@ -301,42 +302,43 @@
  *
  * 每100ms检查一次，对调度效率影响<5%。
  */
-#define FLYOS_WATCHDOG_CHECK_INTERVAL       100
+#define FLYOS_WATCHDOG_CHECK_INTERVAL 100
 
 /**
  * @brief 启用栈监控
  */
 #ifndef FLYOS_USE_STACK_MONITOR
-#define FLYOS_USE_STACK_MONITOR             1
+#define FLYOS_USE_STACK_MONITOR 1
 #endif
 
 /**
  * @brief 栈监控检查间隔
  */
-#define FLYOS_STACK_CHECK_INTERVAL          1000
+#define FLYOS_STACK_CHECK_INTERVAL 1000
 
 /**
  * @brief 栈溢出警告阈值
  *
  * 栈使用超过此百分比时触发警告。
  */
-#define FLYOS_STACK_WARNING_THRESHOLD       90
+#define FLYOS_STACK_WARNING_THRESHOLD 90
 
 /**
  * @brief 启用通用看门狗监控
  */
 #ifndef FLYOS_USE_WATCHDOG
-#define FLYOS_USE_WATCHDOG                  1
+#define FLYOS_USE_WATCHDOG 1
 #endif
 
 /**
  * @brief 触发故障安全前的最大连续故障数
  */
-#define FLYOS_MAX_FAULTS                    3
+#define FLYOS_MAX_FAULTS 3
 
 /**
  * @brief 心跳超时时间
  */
-#define FLYOS_HEARTBEAT_TIMEOUT_MS          100
+#define FLYOS_HEARTBEAT_TIMEOUT_MS 100
 
-#endif /* FLYOS_CONFIG_H */
+/* FLYOS_CONFIG_H */
+#endif
