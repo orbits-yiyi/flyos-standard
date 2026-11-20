@@ -34,17 +34,8 @@ Makefile
 *.log
 *.dmp
 
-# 文档生成
-*.pdf
-Doxyfile
-doxygen/
-html/
-latex/
-
 # 临时文件
 *.tmp
 *.bak
 *.orig
-# Ignore local collaboration traces and internal process artifacts
-.superpowers/
-!flyos/doc/flyOS-kernel-architecture.png
+
