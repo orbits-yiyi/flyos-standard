@@ -1,6 +1,6 @@
 # 公开 API 与调用上下文
 
-`kernel/flyos.h` 是公开源码契约。任务/域句柄只表示不透明身份，不是可写控制块。当前九项公开操作如下；私有端口符号不构成应用系统调用接口。
+`kernel/flyos.h` 定义公开接口。应用使用不透明句柄引用任务和域。
 
 | 接口 | 生命周期与结果 |
 | --- | --- |
@@ -10,7 +10,8 @@
 | `flyos_task_wait_period()` | 完成本轮并等待更晚释放；OK 或 STATE |
 | `flyos_task_current()` | 启动后当前 owner，之前 NULL；ISR 中表示被中断任务，不代表 ISR 身份 |
 | `flyos_kernel_get_ticks()` | 把单调微秒经过量转成模 2^32 tick；启动前 0 |
-| `flyos_task_get_info(task,out)` | 锁内复制元数据，锁外估算栈水位；false 不改输出 |
+| `flyos_task_get_period(task,out)` | 同一临界区读取本轮计划释放时刻、下一释放时刻和活动标志。首发前、idle 或调用无效时返回 false，保留输出 |
+| `flyos_task_get_info(task,out)` | 锁内检查父任务栈两端保护字并复制元数据，锁外估算栈水位。失败时保留输出 |
 | `flyos_domain_bind(config,out)` | 启动后当前可信 owner 仅一次；OK/INVALID/STATE；失败不改输出 |
 | `flyos_domain_call(domain,id,deadline_us)` | 对应 owner/冻结 ID；接纳前过期为 TIMEOUT，正常完成为 OK；非法身份/阶段或观察到已接纳调用过期则走故障策略 |
 
@@ -19,7 +20,7 @@
 | 接口 | 特权线程 | 已有中断屏蔽 | 合法 ISR |
 | --- | --- | --- | --- |
 | init、start、wait_period、domain_bind、domain_call | 必需 | PRIMASK、BASEPRI、FAULTMASK、软件临界区深度全部为 0 | 不允许 |
-| task_create、task_get_info | 必需 | 允许，但 create 仍仅启动前 | 不允许 |
+| task_create、task_get_info、task_get_period | 必需 | 允许，但 create 仍仅启动前 | 不允许 |
 | task_current、get_ticks | 允许 | 允许 | 仅外部 IRQ、SysTick 或 PendSV，分组匹配且紧迫性不高于内核调用阈值 |
 
 非特权线程不能调用这些 API。NMI、故障、SVC 和高于 BASEPRI 阈值的高紧迫 IRQ 不属于合法调用方。`task_current`、`get_ticks` 会进入端口临界区，非法上下文直接停止，不返回可恢复错误；`task_get_info` 先检查特权线程上下文，拒绝时返回 false。其他接口按契约拒绝，domain_call 非法使用为保护故障。
@@ -30,10 +31,10 @@
 
 `flyos_task_wait_period()` 是阻塞调度边界，不是延时或通知等待。首轮先释放再进入入口。普通截止相等算按时，到下一释放点仍未完成的重叠释放跳过，见[周期调度](scheduling.zh-CN.md)。
 
-`response_us` 包含抢占和 IRQ 干扰，不是 CPU 执行时间。新实例的首次延迟初值为 0，不表示已运行。栈水位是填充值估计，不是活动栈的一致瞬时视图。
+`flyos_task_get_info()` 的 `timing` 提供计划释放与截止时刻、最大启动延迟，以及释放、完成、超期和漏期计数。栈水位由填充值估算，扫描期间允许抢占。
 
 ## 可恢复结果与故障
 
 结果为 OK=0、INVALID=-1、STATE=-2、TIMEOUT=-3，没有可恢复的栈损坏返回值。CONTEXT、FRAME、DOMAIN、TIMEOUT、MPU、CLOCK 故障关闭可屏蔽中断，调用项目策略，策略返回后仍停止；通用出口不自动切应急栈。
 
-域截止在指定检查点发现，不是精确硬件中止定时器。tick 扫描 PREPARED/ACTIVE；RETURN 转 IDLE 后仅保留 owner 最终检查。
+SysTick 扫描 PREPARED、ACTIVE 和 RETURNING。可信 owner 在调度临界区内执行最后一次截止检查并提交 IDLE。

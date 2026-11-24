@@ -10,6 +10,8 @@
 
 ## 时钟、中断与浮点
 
+Cortex-M 共用端口在启动检查时用同一次核心时钟读数校验并装载 SysTick 重载值。START SVC 在采样调度基准后启动计数器。idle 任务执行 DSB、WFI 等待中断。板级休眠配置应允许 SysTick 按周期唤醒，直接微秒时钟在 idle 期间仍须推进。
+
 `now_us` 必须单调、不阻塞、在 32 位 CPU 上读值一致且只用整数。SVC 和屏蔽窗口都会调用它，不能等待低优先级 IRQ、重试被抢占写者持有的序列锁，或依赖 SysTick 推进。弱时钟钩子只报告配置频率，不测量真实时钟。
 
 已实现优先级位全部用于抢占。SVC 为最高可配置优先级，PendSV/SysTick 最低；BASEPRI 临界区保留更强外层屏蔽和 PRIMASK。高于调用阈值的高紧迫 IRQ 可以运行，但不能调用内核或改元数据。
@@ -21,6 +23,8 @@ FPU ON 使用一致 hard ABI，可信任务可有基本/扩展帧，域每次从
 基础模式 `protection = NULL`，任务栈可省略 guard，不提供 MPU 隔离；编译期设备能力要求仍然适用。
 
 保护模式需要故障回调、直接时钟、永久对齐 guard、项目底图及 ready 回调。把 `.bss.flyos_privileged` 放入链接受控、非特权不可访问的区域。所有可信父栈、MSP、内核元数据与异常/故障代码必须不依赖当前运行窗口即可访问。禁止把当前启动 MSP/PSP 的实际执行存储交给清栈接口。
+
+工程可通过 `FLYOS_MAX_DOMAINS`、`FLYOS_MAX_DOMAIN_ENTRIES`、`FLYOS_MAX_DOMAIN_REGIONS` 指定静态域数、每域入口数和每域映射区数。默认容量分别为 7、8、4；内核与端口须使用同一份编译配置。
 
 域运行槽为独占连续预算，位于最高 guard 槽下方，seal 时必须禁用。要求 MPU 启用、PRIVDEFENA 关闭；切换不关闭整套 MPU。单槽按 RNR→RASR=0→RBAR→RASR 更新，前后屏障并使用短 PRIMASK 窗口。
 

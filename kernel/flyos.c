@@ -14,7 +14,7 @@
 typedef enum {
     TASK_WAITING, /* 等待下一次周期释放。 */
     TASK_READY    /* 本轮尚未完成，包括运行中与被抢占。 */
-} task_state_t;   /* 任务释放状态。 */
+} task_state_t;
 
 struct flyos_task {
     flyos_context_t     context;              /* 永久独立栈的保存现场。 */
@@ -30,13 +30,13 @@ struct flyos_task {
     bool                dispatched;           /* 本轮已经首次获得调度。 */
     bool                deadline_reported;    /* 本轮违约已经计数。 */
     flyos_task_timing_t timing;               /* 当前实例时间与累计诊断。 */
-}; /* 任务控制块。 */
+};
 
 typedef struct {
     flyos_now_us_t now_us;     /* 初始化时冻结的单调时钟。 */
     uint64_t       epoch_us;   /* START SVC 建立的统一基准。 */
     uint64_t       sampled_us; /* 最近一次锁内采样，检测时钟倒退。 */
-} kernel_clock_t;              /* 调度时基。 */
+} kernel_clock_t;
 
 static flyos_task_t   task_pool[FLYOS_MAX_TASKS] __attribute__((section(".bss.flyos_privileged")));
 static size_t         task_count __attribute__((section(".bss.flyos_privileged")));
@@ -109,6 +109,21 @@ static bool task_stack_intact(const flyos_task_t *task)
 }
 
 /**
+ * @brief 检查任务句柄是否已在静态池中发布。
+ * @param[in] task 待检查的句柄，仅比较地址。
+ * @return true 为句柄已发布。
+ */
+static bool task_registered(const flyos_task_t *task)
+{
+    for (size_t index = 0U; index < task_count; ++index) {
+        if (task == &task_pool[index]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * @brief 填充栈并建立初始任务现场。
  * @param[out] task 尚未发布的任务槽。
  * @param[in] config 已校验的任务配置。
@@ -147,12 +162,13 @@ static bool task_prepare(flyos_task_t *task, const flyos_task_config_t *config)
 }
 
 /**
- * @brief 无用户任务就绪时忙等。
+ * @brief 空闲任务处理函数。
  * @param[in] param 未使用的上下文。
  */
 static void idle_proc(void *param)
 {
     for (;;) {
+        flyos_port_idle();
     }
 
     (void)param;
@@ -200,7 +216,6 @@ static void task_release_due(flyos_task_t *task, uint64_t now)
     task->timing.release_count   = counter_add_saturated(task->timing.release_count, 1U);
     task->timing.release_us      = release_us;
     task->timing.deadline_us     = time_add_checked(release_us, task->relative_deadline_us);
-    task->timing.start_delay_us  = 0U;
     task->dispatched             = false;
     task->deadline_reported      = false;
     task->state                  = TASK_READY;
@@ -348,6 +363,7 @@ void flyos_context_start(void)
         flyos_port_protection_fault(FLYOS_FAULT_CONTEXT);
     }
     kernel_clock.epoch_us = clock_read();
+    flyos_port_start_tick();
     for (size_t index = 1U; index < task_count; ++index) {
         flyos_task_t *task    = &task_pool[index];
         task->next_release_us = time_add_checked(kernel_clock.epoch_us, task->phase_us);
@@ -417,9 +433,9 @@ void flyos_context_switch(void)
         uint64_t now = clock_read();
         task_check_deadline(next, now);
         if (!next->dispatched) {
-            next->timing.start_delay_us = now - next->timing.release_us;
-            if (next->timing.start_delay_us > next->timing.max_start_delay_us) {
-                next->timing.max_start_delay_us = next->timing.start_delay_us;
+            uint64_t start_delay_us = now - next->timing.release_us;
+            if (start_delay_us > next->timing.max_start_delay_us) {
+                next->timing.max_start_delay_us = start_delay_us;
             }
             next->dispatched = true;
         }
@@ -451,10 +467,6 @@ flyos_status_t flyos_task_wait_period(void)
     flyos_task_t *task  = current_task;
     uint64_t      now   = clock_read();
     task_check_deadline(task, now);
-    task->timing.response_us = now - task->timing.release_us;
-    if (task->timing.response_us > task->timing.max_response_us) {
-        task->timing.max_response_us = task->timing.response_us;
-    }
     task->timing.completion_count = counter_add_saturated(task->timing.completion_count, 1U);
     task_release_due(task, now);
     task->state = TASK_WAITING;
@@ -496,6 +508,29 @@ flyos_tick_t flyos_kernel_get_ticks(void)
 }
 
 /**
+ * @brief 读取最近已发布的周期实例快照。
+ * @param[in] task 已创建的任务句柄。
+ * @param[out] out 非空输出，失败时保持原值。
+ * @return true 取得副本；false 为首轮未发布或参数、调用上下文无效。
+ */
+bool flyos_task_get_period(const flyos_task_t *task, flyos_task_period_t *out)
+{
+    if (out == NULL || !flyos_port_thread_valid(false) || !started) {
+        return false;
+    }
+    uint32_t level = flyos_port_enter_critical();
+    /* 释放计数饱和而不回绕，零同时排除 idle 与尚未发布首轮的任务。 */
+    bool published = task_registered(task) && task->timing.release_count != 0U;
+    if (published) {
+        out->release_us      = task->timing.release_us;
+        out->next_release_us = task->next_release_us;
+        out->active          = task->state == TASK_READY;
+    }
+    flyos_port_exit_critical(level);
+    return published;
+}
+
+/**
  * @brief 复制任务诊断并估算栈水位。
  * @param[in] task 已创建的任务句柄。
  * @param[out] out 非空输出，失败时保持原值。
@@ -511,15 +546,7 @@ bool flyos_task_get_info(const flyos_task_t *task, flyos_task_info_t *out)
         return false;
     }
     uint32_t level = flyos_port_enter_critical();
-    bool     found = false;
-
-    for (size_t index = 0U; index < task_count; ++index) {
-        if (task == &task_pool[index]) {
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
+    if (!task_registered(task)) {
         flyos_port_exit_critical(level);
         return false;
     }
@@ -530,6 +557,7 @@ bool flyos_task_get_info(const flyos_task_t *task, flyos_task_info_t *out)
                                   .priority      = task->priority,
                                   .ready         = task->state == TASK_READY,
                                   .domain_active = flyos_port_domain_active(task),
+                                  .guard_intact  = task_stack_intact(task),
                                   .timing        = task->timing};
     flyos_port_exit_critical(level);
     /* 锁外按填充值估算栈使用量。 */

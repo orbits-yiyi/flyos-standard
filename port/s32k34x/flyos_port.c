@@ -176,9 +176,9 @@ void flyos_port_exit_critical(uint32_t level)
  */
 void flyos_port_init(void)
 {
-    SysTick->CTRL  = 0U;
-    SCB->ICSR      = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
-    SCB->CCR      |= SCB_CCR_STKALIGN_Msk;
+    flyos_port_stop_tick();
+    SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
+    SCB->CCR |= SCB_CCR_STKALIGN_Msk;
     NVIC_SetPriorityGrouping(FLYOS_PORT_PRIORITY_GROUPING);
     NVIC_SetPriority(PendSV_IRQn, FLYOS_KERNEL_PRIORITY);
     NVIC_SetPriority(SysTick_IRQn, FLYOS_KERNEL_PRIORITY);
@@ -194,7 +194,7 @@ void flyos_port_init(void)
 }
 
 /*===========================================================================
- * 平台时钟与调度启动
+ * 平台时钟
  *===========================================================================*/
 
 /**
@@ -205,23 +205,6 @@ void flyos_port_init(void)
 __attribute__((weak)) uint32_t flyos_port_get_cpu_clock_hz(void)
 {
     return FLYOS_CPU_CLOCK_HZ;
-}
-
-/**
- * @brief 启动 SysTick 并进入首任务汇编入口。
- */
-void flyos_port_start_scheduler(void)
-{
-    uint32_t clock_hz = flyos_port_get_cpu_clock_hz();
-    uint32_t cycles   = clock_hz / FLYOS_TICK_RATE_HZ;
-    /* BASEPRI 保持到首现场就绪；汇编会恢复全局 IRQ，使高于阈值的中断和最高优先级 SVC 可执行。 */
-    __disable_irq();
-    __set_BASEPRI(FLYOS_MAX_SYSCALL_PRIORITY);
-    SCB->ICSR     = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
-    SysTick->LOAD = cycles - 1U;
-    SysTick->VAL  = 0U;
-    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk;
-    flyos_port_start_first_task();
 }
 
 /*===========================================================================

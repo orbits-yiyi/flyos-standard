@@ -26,6 +26,7 @@
 #endif
 
 static_assert(FLYOS_FRAME_MAX_BYTES >= 36U + 64U + 104U + 4U, "Preserve complete worst FP frame");
+static_assert(FLYOS_MAX_DOMAIN_REGIONS < FLYOS_PORT_MPU_REGIONS, "Reserve a separate MPU slot for the stack guard");
 
 /*===========================================================================
  * 异常返回与保护常量
@@ -71,9 +72,10 @@ typedef struct {
 } flyos_mpu_region_t;    /* MPU 区域快照。 */
 
 typedef enum {
-    DOMAIN_IDLE,     /* 绑定完成，等待owner接纳调用。 */
-    DOMAIN_PREPARED, /* 已接纳绝对截止，等待固定ENTER SVC。 */
-    DOMAIN_ACTIVE    /* 非特权执行或已被其他owner抢占。 */
+    DOMAIN_IDLE,     /* 绑定完成，等待 owner 接纳调用。 */
+    DOMAIN_PREPARED, /* 已接纳绝对截止，等待固定 ENTER SVC。 */
+    DOMAIN_ACTIVE,   /* 非特权域执行，可被其他 owner 抢占。 */
+    DOMAIN_RETURNING /* 已恢复可信父任务，截止预算持续到父线程提交收尾。 */
 } domain_phase_t;    /* 受限域执行阶段。 */
 
 struct flyos_domain {
@@ -566,6 +568,28 @@ static void domain_require_frame_format(uint32_t exc_return)
 }
 
 /**
+ * @brief 在已安装的映射中校验目标帧，并设置线程权限。
+ * @param[in] parent 当前可信父任务现场。
+ * @param[in] active 正在恢复的活动域，为 NULL 时恢复父任务。
+ * @return 校验通过的软件帧起点，供异常出口恢复寄存器。
+ */
+static uintptr_t context_restore(const flyos_context_t *parent, const flyos_domain_t *active)
+{
+    uintptr_t begin    = active != NULL ? active->stack_begin : parent->stack_begin;
+    uintptr_t end      = active != NULL ? active->stack_end : parent->stack_end;
+    uintptr_t saved_sp = active != NULL ? active->saved_sp : parent->saved_sp;
+    if (!frame_saved_valid(saved_sp, begin, end)) {
+        flyos_port_fault();
+    }
+    if (active != NULL) {
+        domain_require_frame_format(((const uint32_t *)saved_sp)[8]);
+    }
+    __set_CONTROL(active != NULL ? 3U : 2U);
+    __ISB();
+    return saved_sp;
+}
+
+/**
  * @brief 执行冻结入口，再从固定 SVC 返回。
  * @param[in] entry 由初始 r0 交付的冻结入口。
  */
@@ -783,7 +807,7 @@ void flyos_port_fault(void)
 }
 
 /*===========================================================================
- * 端口接口：配置与启动条件
+ * 端口接口：栈与保护配置
  *===========================================================================*/
 
 /**
@@ -902,10 +926,21 @@ bool flyos_port_configure(const flyos_kernel_config_t *config)
     return true;
 }
 
+/*===========================================================================
+ * 端口接口：调度时基与空闲等待
+ *===========================================================================*/
+
 /**
- * @brief 检查启动现场、时钟及保护底图。
- *
- * @return true 为启动条件满足，保护模式下底图已封存。
+ * @brief 初始化异常优先级前停止 SysTick。
+ */
+void flyos_port_stop_tick(void)
+{
+    SysTick->CTRL = 0U;
+}
+
+/**
+ * @brief 校验启动现场、时钟及保护底图，成功后预装 SysTick 重载值。
+ * @return true 为重载值已预装，保护模式下底图已封存。
  */
 bool flyos_port_start_ready(void)
 {
@@ -932,7 +967,41 @@ bool flyos_port_start_ready(void)
     if (protection.enabled && !protection.layout.ready()) {
         return false;
     }
-    return mpu_baseline_valid(true);
+    if (!mpu_baseline_valid(true)) {
+        return false;
+    }
+    SysTick->LOAD = cycles - 1U;
+    return true;
+}
+
+/**
+ * @brief 屏蔽调度异常、清除挂起并进入首任务汇编入口。
+ * @note 汇编开放全局 IRQ 后，高于 BASEPRI 阈值的中断和 START SVC 可执行。
+ */
+void flyos_port_start_scheduler(void)
+{
+    __disable_irq();
+    __set_BASEPRI(FLYOS_MAX_SYSCALL_PRIORITY);
+    SCB->ICSR = SCB_ICSR_PENDSVCLR_Msk | SCB_ICSR_PENDSTCLR_Msk;
+    flyos_port_start_first_task();
+}
+
+/**
+ * @brief START SVC 采样周期基准后清零计数并启动 SysTick。
+ */
+void flyos_port_start_tick(void)
+{
+    SysTick->VAL  = 0U;
+    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk;
+}
+
+/**
+ * @brief 在空闲任务的特权线程上下文等待中断。
+ */
+void flyos_port_idle(void)
+{
+    __DSB();
+    __WFI();
 }
 
 /*===========================================================================
@@ -1010,8 +1079,10 @@ void flyos_port_context_validate(uintptr_t sp, uint32_t exc_return)
     flyos_domain_t  *domain  = domain_for_owner(flyos_context_owner());
     uintptr_t        begin   = context != NULL ? context->stack_begin : 0U;
     uintptr_t        end     = context != NULL ? context->stack_end : 0U;
-    if (domain != NULL && domain->phase == DOMAIN_ACTIVE) {
+    if (domain != NULL && domain->phase != DOMAIN_IDLE) {
         domain_require_deadline(domain);
+    }
+    if (domain != NULL && domain->phase == DOMAIN_ACTIVE) {
         domain_require_frame_format(exc_return);
         begin = domain->stack_begin;
         end   = domain->stack_end;
@@ -1057,24 +1128,13 @@ uintptr_t flyos_port_context_select(void)
     if (context == NULL) {
         flyos_port_fault();
     }
-    bool      active   = domain != NULL && domain->phase == DOMAIN_ACTIVE;
-    uintptr_t begin    = active ? domain->stack_begin : context->stack_begin;
-    uintptr_t end      = active ? domain->stack_end : context->stack_end;
-    uintptr_t saved_sp = active ? domain->saved_sp : context->saved_sp;
-    if (active) {
+    if (domain != NULL && domain->phase != DOMAIN_IDLE) {
         domain_require_deadline(domain);
     }
     /* 映射仅取可信冻结描述；目标域栈可能只在该运行窗口中可访问。 */
-    mpu_select(active ? domain : NULL, context);
-    if (!frame_saved_valid(saved_sp, begin, end)) {
-        flyos_port_fault();
-    }
-    if (active) {
-        domain_require_frame_format(((const uint32_t *)saved_sp)[8]);
-    }
-    __set_CONTROL(active ? 3U : 2U);
-    __ISB();
-    return saved_sp;
+    const flyos_domain_t *active = domain != NULL && domain->phase == DOMAIN_ACTIVE ? domain : NULL;
+    mpu_select(active, context);
+    return context_restore(context, active);
 }
 
 /*===========================================================================
@@ -1230,6 +1290,8 @@ uintptr_t flyos_port_svc_dispatch(uintptr_t saved_sp, uint32_t action)
         hardware[7]      = FLYOS_FRAME_XPSR_THUMB;
         domain->saved_sp = frame_sp;
         domain->phase    = DOMAIN_ACTIVE;
+        domain_require_deadline(domain);
+        return context_restore(context, domain);
     } else if (action == FLYOS_ACTION_RETURN) {
         if (domain == NULL || domain->phase != DOMAIN_ACTIVE) {
             flyos_port_protection_fault(FLYOS_FAULT_DOMAIN);
@@ -1238,9 +1300,9 @@ uintptr_t flyos_port_svc_dispatch(uintptr_t saved_sp, uint32_t action)
             flyos_port_protection_fault(FLYOS_FAULT_DOMAIN);
         }
         domain_require_deadline(domain);
-        /* 恢复 ENTER 时保存的可信父帧。 */
+        /* 恢复 ENTER 保存的父帧。tick 继续监督已接纳的调用。 */
         context->saved_sp = domain->parent_sp;
-        domain->phase     = DOMAIN_IDLE;
+        domain->phase     = DOMAIN_RETURNING;
         domain->parent_sp = 0U;
         domain->saved_sp  = 0U;
     } else {
@@ -1321,15 +1383,19 @@ flyos_status_t flyos_domain_call(flyos_domain_t *domain, uint32_t entry_id, uint
     domain->phase          = DOMAIN_PREPARED;
     flyos_port_exit_critical(level);
     flyos_port_domain_enter();
-    if (domain->phase != DOMAIN_IDLE || (__get_CONTROL() & 3U) != 2U) {
+    /* 在同一调度临界区核对可信身份、最终期限并提交完成。 */
+    level = flyos_port_enter_critical();
+    if (domain->owner != flyos_context_owner() || domain->phase != DOMAIN_RETURNING || (__get_CONTROL() & 3U) != 2U) {
         flyos_port_protection_fault(FLYOS_FAULT_DOMAIN);
     }
     domain_require_deadline(domain);
+    domain->phase = DOMAIN_IDLE;
+    flyos_port_exit_critical(level);
     return FLYOS_OK;
 }
 
 /**
- * @brief 检查全部 PREPARED/ACTIVE 域的截止。
+ * @brief 检查全部已接纳且尚未提交完成的域调用，包括可信收尾。
  * @note now >= deadline 即故障；检测延迟受检查周期及中断屏蔽影响。
  */
 void flyos_port_domains_check(void)

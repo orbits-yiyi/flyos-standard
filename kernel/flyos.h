@@ -18,11 +18,17 @@
 #define FLYOS_IDLE_PRIORITY      7
 #define FLYOS_STACK_ALIGNMENT    8
 #define FLYOS_MIN_STACK_SIZE     256
-#define FLYOS_MAX_DOMAINS        7
-#define FLYOS_MAX_DOMAIN_ENTRIES 8
-#define FLYOS_MAX_DOMAIN_REGIONS 4
 #define FLYOS_MAX_MEMORY_RANGES  12
 
+#ifndef FLYOS_MAX_DOMAINS
+#define FLYOS_MAX_DOMAINS        7
+#endif
+#ifndef FLYOS_MAX_DOMAIN_ENTRIES
+#define FLYOS_MAX_DOMAIN_ENTRIES 8
+#endif
+#ifndef FLYOS_MAX_DOMAIN_REGIONS
+#define FLYOS_MAX_DOMAIN_REGIONS 4
+#endif
 #ifndef FLYOS_IDLE_STACK_SIZE
 #define FLYOS_IDLE_STACK_SIZE 512
 #endif
@@ -45,6 +51,12 @@
 #define FLYOS_MAX_SYSCALL_PRIORITY 0x80
 #endif
 
+#if FLYOS_MAX_DOMAINS < 1 || FLYOS_MAX_DOMAINS >= FLYOS_MAX_TASKS
+#error "Invalid domain pool capacity"
+#endif
+#if FLYOS_MAX_DOMAIN_ENTRIES < 1 || FLYOS_MAX_DOMAIN_REGIONS < 1
+#error "A domain must have room for at least one entry and one region"
+#endif
 #if FLYOS_PORT_NVIC_PRIORITY_BITS < 1 || FLYOS_PORT_NVIC_PRIORITY_BITS > 7
 #error "Invalid NVIC priority width"
 #endif
@@ -88,13 +100,10 @@ typedef enum {
     FLYOS_TIMEOUT = -3  /* 受限域调用在接纳前已经到期。 */
 } flyos_status_t;       /* 接口返回值。 */
 
-typedef struct flyos_task flyos_task_t; /* 任务句柄。 */
-
-typedef struct flyos_domain flyos_domain_t; /* 受限域句柄。 */
-
+typedef struct flyos_task flyos_task_t;         /* 任务句柄。 */
+typedef struct flyos_domain flyos_domain_t;     /* 受限域句柄。 */
 typedef void (*flyos_task_proc_t)(void *param); /* 任务入口；param为创建时借用的永久上下文。 */
-
-typedef void (*flyos_domain_proc_t)(void); /* 无参数受限入口，不得访问域外可写数据。 */
+typedef void (*flyos_domain_proc_t)(void);      /* 无参数受限入口，不得访问域外可写数据。 */
 
 /*===========================================================================
  * 故障与平台回调类型
@@ -109,11 +118,9 @@ typedef enum {
     FLYOS_FAULT_CLOCK    /* 单调时钟倒退或绝对计划超出64位范围。 */
 } flyos_fault_reason_t;  /* 内核故障类型。 */
 
-typedef uint64_t (*flyos_now_us_t)(void); /* ISR安全、单调、不阻塞且不使用FP的直接微秒时钟。 */
-
-typedef void (*flyos_fault_t)(flyos_fault_reason_t); /* ISR安全、不阻塞、不使用FP；返回时内核仍永久停止。 */
-
-typedef bool (*flyos_protection_ready_t)(void); /* 检查静态底图、向量封存及始终可达的故障路径。 */
+typedef uint64_t (*flyos_now_us_t)(void);                   /* ISR安全、单调、不阻塞且不使用FP的直接微秒时钟。 */
+typedef void     (*flyos_fault_t)(flyos_fault_reason_t);    /* ISR安全、不阻塞、不使用FP；返回时内核仍永久停止。 */
+typedef bool     (*flyos_protection_ready_t)(void);         /* 检查静态底图、向量封存及始终可达的故障路径。 */
 
 /*===========================================================================
  * 内存保护配置类型
@@ -185,12 +192,15 @@ typedef struct {
  *===========================================================================*/
 
 typedef struct {
+    uint64_t release_us;      /* 最近一次接纳的计划释放时刻，绝对微秒。 */
+    uint64_t next_release_us; /* 最早尚未结算的计划释放点，绝对微秒。 */
+    bool     active;          /* 本轮已释放且尚未提交完成。 */
+} flyos_task_period_t;        /* 周期实例快照。 */
+
+typedef struct {
     uint64_t release_us;         /* 最近一次接纳的计划释放时刻，统一绝对微秒时基。 */
     uint64_t deadline_us;        /* 本轮绝对截止；在截止时刻完成视为按时。 */
-    uint64_t start_delay_us;     /* 最近一次首次调度相对计划释放的延迟；未调度时为0。 */
-    uint64_t max_start_delay_us; /* 已记录的最大启动延迟。 */
-    uint64_t response_us;        /* 最近完成实例的释放到完成耗时，含抢占与ISR干扰。 */
-    uint64_t max_response_us;    /* 已完成实例的最大响应时间。 */
+    uint64_t max_start_delay_us; /* 从计划释放到本轮首次获得调度的最大延迟。 */
     uint32_t release_count;      /* 已接纳实例数量；所有计数在UINT32_MAX饱和。 */
     uint32_t completion_count;   /* 已报告完成的实例数量。 */
     uint32_t deadline_misses;    /* 超过截止且未完成的实例数量；每个实例最多记一次。 */
@@ -206,6 +216,7 @@ typedef struct {
     uint8_t             priority;               /* 固定优先级。 */
     bool                ready;                  /* 快照时处于可调度状态。 */
     bool                domain_active;          /* 快照时owner的域已ACTIVE，含被抢占。 */
+    bool                guard_intact;           /* 采样时父任务栈首尾的两个保护字均完整。 */
     flyos_task_timing_t timing;                 /* 周期时间诊断；idle全部为0。 */
 } flyos_task_info_t;                            /* 任务诊断快照。 */
 
@@ -291,6 +302,15 @@ flyos_tick_t flyos_kernel_get_ticks(void);
  *===========================================================================*/
 
 /**
+ * @brief 读取最近已发布的周期实例及下一计划释放点。
+ * @param[in] task 已创建且至少释放过一次的周期任务句柄。
+ * @param[out] out 非空输出，失败时保持原值。
+ * @return 特权线程成功读取返回 true。
+ * @note 在同一临界区采样释放时刻、下一释放点及活动状态，只读任务元数据。
+ */
+bool flyos_task_get_period(const flyos_task_t *task, flyos_task_period_t *out);
+
+/**
  * @brief 复制诊断副本，锁外估算栈水位。
  *
  * @param[in] task 已创建的任务句柄。
@@ -319,7 +339,7 @@ flyos_status_t flyos_domain_bind(const flyos_domain_config_t *config, flyos_doma
  * @param[in] entry_id 冻结入口标识。
  * @param[in] deadline_us 单调微秒时基的绝对截止。
  * @return 接纳前过期为 TIMEOUT，完成为 OK；保护故障不返回。
- * @note 接纳后在检查点发现过期则进入保护故障。
+ * @note 接纳后直至可信父线程提交完成，检查点发现到期即进入保护故障。
  */
 flyos_status_t flyos_domain_call(flyos_domain_t *domain, uint32_t entry_id, uint64_t deadline_us);
 

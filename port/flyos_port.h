@@ -87,6 +87,11 @@ void flyos_port_exit_critical(uint32_t level);
 void flyos_port_init(void);
 
 /**
+ * @brief 平台初始化异常优先级前停止 SysTick。
+ */
+void flyos_port_stop_tick(void);
+
+/**
  * @brief 返回已建立的 CPU 时钟，单位 Hz。
  *
  * @return 已建立的 CPU 时钟，单位 Hz。
@@ -94,17 +99,26 @@ void flyos_port_init(void);
 uint32_t flyos_port_get_cpu_clock_hz(void);
 
 /**
- * @brief 检查启动现场、时钟及保护底图。
- *
- * @return true 为启动条件满足，保护模式下底图已封存。
+ * @brief 校验启动现场、时钟及保护底图，成功后预装 SysTick 重载值。
+ * @return true 为重载值已预装，保护模式下底图已封存。
  */
 bool flyos_port_start_ready(void);
 
 /**
- * @brief 启动 SysTick 并进入首任务汇编入口。
+ * @brief 屏蔽调度异常、清除挂起并进入首任务汇编入口。
  * @note 仅在 start_ready 通过后调用；成功不返回。
  */
 void flyos_port_start_scheduler(void);
+
+/**
+ * @brief START SVC 采样周期基准后清零计数并启动 SysTick。
+ */
+void flyos_port_start_tick(void);
+
+/**
+ * @brief 在空闲任务的特权线程上下文等待中断。
+ */
+void flyos_port_idle(void);
 
 /**
  * @brief 重建 MSP 并执行固定 START SVC。
@@ -253,7 +267,7 @@ uintptr_t flyos_port_svc_dispatch(uintptr_t saved_sp, uint32_t action);
 bool flyos_port_domain_active(const flyos_task_t *owner);
 
 /**
- * @brief 检查全部 PREPARED/ACTIVE 域的截止。
+ * @brief 检查 PREPARED、ACTIVE 和 RETURNING 中所有域的绝对截止。
  * @note now >= deadline 即故障；检测延迟受检查周期及中断屏蔽影响。
  */
 void flyos_port_domains_check(void);
