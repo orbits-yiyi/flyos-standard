@@ -531,6 +531,31 @@ bool flyos_task_get_period(const flyos_task_t *task, flyos_task_period_t *out)
 }
 
 /**
+ * @brief 任务执行时间统计查询。
+ *
+ * @param[in] task 已创建的非空闲周期任务句柄。
+ * @param[out] out 非空统计副本，失败保持原值。
+ * @return 启动后特权线程读取成功返回 true，参数、阶段或调用上下文无效返回 false。
+ */
+bool flyos_task_get_timing(const flyos_task_t *task, flyos_task_timing_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    bool thread_valid = flyos_port_thread_valid(false);
+    if (!thread_valid || !started) {
+        return false;
+    }
+    uint32_t level = flyos_port_enter_critical();
+    bool     valid = task_registered(task) && task->priority != FLYOS_IDLE_PRIORITY;
+    if (valid) {
+        *out = task->timing;
+    }
+    flyos_port_exit_critical(level);
+    return valid;
+}
+
+/**
  * @brief 复制任务诊断并估算栈水位。
  * @param[in] task 已创建的任务句柄。
  * @param[out] out 非空输出，失败时保持原值。

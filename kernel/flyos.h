@@ -311,6 +311,16 @@ flyos_tick_t flyos_kernel_get_ticks(void);
 bool flyos_task_get_period(const flyos_task_t *task, flyos_task_period_t *out);
 
 /**
+ * @brief 读取周期任务的时间统计，不访问任务栈，也不推进释放或计数。
+ * @note 尚未首次释放的周期任务返回全零统计，等待态返回最近的累计值。
+ *
+ * @param[in] task 已创建的非空闲周期任务句柄。
+ * @param[out] out 非空统计副本，失败保持原值。
+ * @return 启动后特权线程读取成功返回 true，参数、阶段或调用上下文无效返回 false。
+ */
+bool flyos_task_get_timing(const flyos_task_t *task, flyos_task_timing_t *out);
+
+/**
  * @brief 复制诊断副本，锁外估算栈水位。
  *
  * @param[in] task 已创建的任务句柄。
