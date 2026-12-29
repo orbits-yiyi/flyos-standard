@@ -1,4 +1,4 @@
-# flyOS Issue Template
+# flyos Issue Template
 
 ## Problem type
 

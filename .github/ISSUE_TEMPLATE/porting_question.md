@@ -1,6 +1,6 @@
 ---
 name: Porting question / 移植问题
-about: Ask a focused porting or integration question for a public flyOS target / 询问 flyOS 公开目标的移植或集成问题
+about: Ask a focused porting or integration question for a public flyos target / 询问 flyos 公开目标的移植或集成问题
 title: "[porting] "
 labels: porting
 assignees: ""

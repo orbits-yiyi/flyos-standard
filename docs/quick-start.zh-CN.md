@@ -1,12 +1,13 @@
 # 快速接入
 
-从已有板级工程接入，项目需提供启动文件、链接脚本、异常栈及稳定时钟。库本身不是完整板级示例。下面替换路径和已有 `firmware` 目标，`CMSIS_INCLUDE_DIR` 由板级工程提供。
+从已有板级工程接入，项目需提供启动文件、链接脚本、异常栈及稳定时钟。库本身不是完整板级示例。请在 CMake 工程中启用 C 和 ASM 两种语言。下面替换路径和已有 `firmware` 目标，`CMSIS_INCLUDE_DIR` 由板级工程提供。
 
 ## 构建接入
 
 ```cmake
 set(FLYOS_PLATFORM s32k34x CACHE STRING "Target port")
 set(FLYOS_FPU_ENABLE ON CACHE BOOL "FPU and hard ABI")
+set(FLYOS_SAFETY_ENABLE OFF CACHE BOOL "Use the general kernel configuration")
 set(FLYOS_PORT_CORE_HEADER project_device.h)
 set(FLYOS_CONFIG_HEADER project_flyos_config.h)
 add_subdirectory(path/to/flyos)
@@ -26,7 +27,7 @@ target_link_libraries(firmware PRIVATE flyos_kernel)
 #define FLYOS_MAX_SYSCALL_PRIORITY 0x80
 ```
 
-时钟和优先级只是接入示例，不是自动探测结果。所有消费者及链接库必须使用一致的 hard/soft ABI。配置头不得含未隔离的 C 声明，也不要覆盖 CMake 选择的 FPU 开关。
+时钟和优先级只是接入示例，不是自动探测结果。所有消费者及链接库必须使用一致的 hard/soft ABI。配置头不得含未隔离的 C 声明，须沿用 CMake 选择的 FPU 和监督开关。此示例使用通用构型，开启监督时须先完成[板级监督接入](porting.zh-CN.md)。
 
 ## 向量与直接时钟
 
@@ -78,6 +79,8 @@ static void control_task(void *param)
 
 /**
  * @brief 在已有板级启动完成后创建静态周期任务。
+ *
+ * @return 成功启动后由内核接管，末尾的 0 仅用于可返回的移植环境。
  */
 int main(void)
 {

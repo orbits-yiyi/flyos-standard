@@ -1,6 +1,6 @@
 ---
 name: Bug report / 缺陷报告
-about: Report a reproducible problem in the public flyOS trial line / 报告 flyOS 公开试用线中的可复现问题
+about: Report a reproducible problem in the public flyos trial line / 报告 flyos 公开试用线中的可复现问题
 title: "[bug] "
 labels: bug
 assignees: ""
